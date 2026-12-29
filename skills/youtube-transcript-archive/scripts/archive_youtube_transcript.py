@@ -429,7 +429,7 @@ def parse_vtt_bytes(raw_vtt: bytes) -> tuple[list[str], list[tuple[str, str]]]:
         if not line:
             flush()
             continue
-        if line.startswith(("WEBVTT", "Kind:", "Language:", "NOTE")):
+        if current_start is None and line.startswith(("WEBVTT", "Kind:", "Language:", "NOTE")):
             continue
         m = TIMESTAMP_RE.match(line)
         if m:
