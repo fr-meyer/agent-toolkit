@@ -180,32 +180,53 @@ def _actor_contract(repo: Path) -> tuple[bool, str]:
 PILOT_TASK = "caption-short-times-20261229"
 PILOT_BRANCH = "fix/" + PILOT_TASK
 REGISTRATION = ".speculoos/registered-caption.json"
+CLOUD_PREFIX = "fix/caption-entity-"
+CLOUD_SETUP = "cloud-caption-registration"
+CLOUD_REGISTRATION = ".speculoos/registered-cloud-caption.json"
 
 
 def _registered_packet(repo: Path, args: argparse.Namespace, base: str) -> str:
+    cloud = args.expected_head_ref.startswith(CLOUD_PREFIX)
+    setup = CLOUD_SETUP if cloud else "registered-caption-pilot"
+    registry = CLOUD_REGISTRATION if cloud else REGISTRATION
     if (args.repo_slug != "fr-meyer/agent-toolkit"
             or getattr(args, "expected_head_repo", None) != args.repo_slug
             or args.expected_base_ref != "dev" or base != args.expected_base_sha
-            or args.task != "registered-caption-pilot"):
+            or args.task != setup):
         raise ContractError("unapproved caption pilot identity")
+    if cloud and (getattr(args, "expected_author_id", None) != "26621962"
+                  or not re.fullmatch(r"[0-9]{8}", args.expected_head_ref.removeprefix(CLOUD_PREFIX))):
+        raise ContractError("unapproved cloud caption author or branch")
     if _git(repo, "merge-base", "--is-ancestor", base, "HEAD", check=False).returncode:
         raise ContractError("caption pilot must descend from its registered base")
     manifest = ".speculoos/manifest.yaml"
     if _regular_text(repo, manifest) != _git(repo, "show", f"{base}:{manifest}").stdout:
         raise ContractError("pilot must retain the trusted task selection")
     parent = _git(repo, "rev-parse", base + "^1").stdout.strip()
-    if _git(repo, "ls-tree", parent, "--", REGISTRATION).stdout:
-        raise ContractError("caption registration expired after its introducing base")
-    if not _git(repo, "ls-tree", base, "--", REGISTRATION).stdout.startswith("100644 blob "):
+    previous = _git(repo, "ls-tree", parent, "--", registry).stdout
+    current = _git(repo, "ls-tree", base, "--", registry).stdout
+    if not current.startswith("100644 blob "):
         raise ContractError("missing regular caption registration on the base")
-    raw = _git(repo, "show", f"{base}:{REGISTRATION}").stdout
-    expected = {"task": PILOT_TASK, "branch": PILOT_BRANCH, "parent": parent}
+    if cloud:
+        # A later reviewed setup may replace this one file. The merge must
+        # introduce the reviewed tree on top of the registered dev parent.
+        parents = _git(repo, "rev-list", "--parents", "-1", base).stdout.split()[1:]
+        if (len(parents) != 2 or current == previous
+                or _git(repo, "merge-base", "--is-ancestor", parent, parents[1], check=False).returncode
+                or _git(repo, "rev-parse", base + "^{tree}").stdout
+                != _git(repo, "rev-parse", parents[1] + "^{tree}").stdout):
+            raise ContractError("cloud caption registration requires its introducing setup merge")
+    elif previous:
+        raise ContractError("caption registration expired after its introducing base")
+    task = args.expected_head_ref.removeprefix("fix/") if cloud else PILOT_TASK
+    raw = _git(repo, "show", f"{base}:{registry}").stdout
+    expected = {"task": task, "branch": "fix/" + task, "parent": parent}
     pairs = json.loads(raw, object_pairs_hook=tuple)
     if type(pairs) is not tuple or len(pairs) != len(expected) or dict(pairs) != expected:
         raise ContractError("caption registration does not match the approved branch and parent")
 
     skill = "skills/youtube-transcript-archive"
-    packet = f"specs/{PILOT_TASK}"
+    packet = f"specs/{task}"
     changes = {
         f"{skill}/scripts/archive_youtube_transcript.py": "M",
         f"{skill}/tests/test_archive_youtube_transcript.py": "M",
@@ -256,10 +277,10 @@ def validate(args: argparse.Namespace) -> dict[str, Any]:
         manifest = _regular_text(repo, ".speculoos/manifest.yaml")
         manifest_task = _top_level_scalar(manifest, "current_task")
         task_relative = f".speculoos/tasks/{args.task}.yaml"
-        registered = args.expected_head_ref == PILOT_BRANCH
+        registered = args.expected_head_ref == PILOT_BRANCH or args.expected_head_ref.startswith(CLOUD_PREFIX)
         if registered:
             task_relative = _registered_packet(repo, args, base)
-            task_id = PILOT_TASK
+            task_id = args.expected_head_ref.removeprefix("fix/")
         task = _regular_text(repo, task_relative)
         delivery_mode = _task_delivery_mode(task)
         record("delivery_policy", delivery_mode is not None, delivery_mode or "missing or invalid policy")
@@ -356,6 +377,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--repo-slug", required=True)
     parser.add_argument("--task", required=True)
     parser.add_argument("--expected-head-repo")
+    parser.add_argument("--expected-author-id")
     parser.add_argument("--expected-head-ref", required=True)
     parser.add_argument("--expected-head-sha", required=True)
     parser.add_argument("--expected-base-ref", required=True)

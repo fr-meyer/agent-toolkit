@@ -49,13 +49,25 @@ class RegisteredCaptionTests(unittest.TestCase):
         self.git("commit", "-qm", message)
         return self.git("rev-parse", "HEAD")
 
-    def packet(self, files=FILES):
+    def packet(self, files=None):
+        if files is None:
+            files = self.files
         return (
-            f"## Summary\n\nTask `{TASK}`. Feature PRs target `dev`. Release/promotion PRs target `main`.\n\n"
+            f"## Summary\n\nTask `{self.task_id}`. Feature PRs target `dev`. Release/promotion PRs target `main`.\n\n"
             "## Changed Files For Publish\n\n" + "".join(f"- `{path}`\n" for path in files)
         )
 
-    def pilot(self, *, registration=None, manifest=POINTER, prior=False, preexisting=False, advance=False):
+    def pilot(self, *, registration=None, manifest=None, prior=False, preexisting=False, advance=False,
+              cloud_suffix=None, merge=True):
+        cloud = cloud_suffix is not None
+        self.setup = "cloud-caption-registration" if cloud else SETUP
+        self.registry = ".speculoos/registered-cloud-caption.json" if cloud else REGISTRY
+        self.task_id = f"caption-entity-{cloud_suffix}" if cloud else TASK
+        self.branch = "fix/" + self.task_id
+        self.files = tuple(path.replace(TASK, self.task_id) for path in FILES)
+        self.metadata, message, body = self.files[2:]
+        if manifest is None:
+            manifest = POINTER.replace(SETUP, self.setup)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.repo = Path(temp.name)
@@ -72,42 +84,45 @@ class RegisteredCaptionTests(unittest.TestCase):
         (self.repo / PARSER).chmod(0o755)
         self.write(TEST, "# original tests\n")
         if prior:
-            self.write(REGISTRY, "{}\n")
+            self.write(self.registry, json.dumps(dict(task="caption-entity-20261130",
+                       branch="fix/caption-entity-20261130", parent="f" * 40)) + "\n")
         if preexisting:
-            self.write(MESSAGE, "previous packet\n")
+            self.write(message, "previous packet\n")
         self.parent = self.commit("before registration")
 
         # GitHub's setup merge has the old dev tip as its first parent.
-        self.git("switch", "-qc", f"feat/{SETUP}")
+        self.git("switch", "-qc", f"feat/{self.setup}")
         self.write(MANIFEST, manifest)
-        self.write(f".speculoos/tasks/{SETUP}.yaml",
-                   f"id: {SETUP}\nbranch: feat/{SETUP}\nbase_branch: dev\nbase_sha: {self.parent}\n" + HOLD)
-        approved = dict(task=TASK, branch=BRANCH, parent=self.parent)
+        self.write(f".speculoos/tasks/{self.setup}.yaml",
+                   f"id: {self.setup}\nbranch: feat/{self.setup}\nbase_branch: dev\nbase_sha: {self.parent}\n" + HOLD)
+        approved = dict(task=self.task_id, branch=self.branch, parent=self.parent)
         if isinstance(registration, str):
-            self.write(REGISTRY, registration)
+            self.write(self.registry, registration)
         else:
-            self.write(REGISTRY, json.dumps(dict(approved, **(registration or {}))) + "\n")
+            self.write(self.registry, json.dumps(dict(approved, **(registration or {}))) + "\n")
         self.commit("register caption pilot")
         self.git("switch", "-q", "dev")
-        self.git("merge", "--no-ff", "-qm", "setup merge", f"feat/{SETUP}")
+        self.git("merge", "--no-ff" if merge else "--ff-only", "-qm", "setup merge", f"feat/{self.setup}")
         if advance:
             self.write("README.md", "subsequent dev change\n")
             self.commit("advance dev")
         self.base = self.git("rev-parse", "HEAD")
         self.git("update-ref", "refs/remotes/origin/dev", self.base)
-        self.git("switch", "-qc", BRANCH)
-        self.task = f"id: {TASK}\nbranch: {BRANCH}\nbase_branch: dev\nbase_sha: {self.base}\n" + HOLD
-        self.write(METADATA, self.task)
-        self.write(BODY, self.packet())
-        self.write(MESSAGE, f"Support short caption timestamps for {TASK}\n")
+        self.git("switch", "-qc", self.branch)
+        self.task = f"id: {self.task_id}\nbranch: {self.branch}\nbase_branch: dev\nbase_sha: {self.base}\n" + HOLD
+        self.write(self.metadata, self.task)
+        self.write(body, self.packet())
+        self.write(message, f"Check caption handling for {self.task_id}\n")
         self.write(PARSER, "# changed parser\n")
         self.write(TEST, "# changed tests\n")
         self.head = self.commit()
 
     def report(self, **overrides):
-        args = dict(repo=str(self.repo), repo_slug=REPO, task=SETUP, expected_head_repo=REPO,
-                    expected_head_ref=BRANCH, expected_head_sha=self.head,
+        args = dict(repo=str(self.repo), repo_slug=REPO, task=self.setup, expected_head_repo=REPO,
+                    expected_head_ref=self.branch, expected_head_sha=self.head,
                     expected_base_ref="dev", expected_base_sha=self.base, output=None)
+        if self.setup != SETUP:
+            args["expected_author_id"] = "26621962"
         return CONTRACT.validate(argparse.Namespace(**{**args, **overrides}))
 
     def blocked(self, **overrides):
@@ -131,6 +146,54 @@ class RegisteredCaptionTests(unittest.TestCase):
         passed = {row["name"] for row in result["checks"] if row["status"] == "passed"}
         self.assertTrue({"actor_policy", "workflow_materialization", "private_data_scan",
                          "diff_check", "changed_files_match", "release_policy_wording"} <= passed)
+
+    def test_cloud_registration_and_explicit_replacement_bind_each_exact_branch(self):
+        for suffix, prior in (("20261229", False), ("20270102", True)):
+            with self.subTest(suffix=suffix):
+                self.pilot(cloud_suffix=suffix, prior=prior)
+                result = self.report()
+                self.assertEqual(result["status"], "ok", result)
+                self.assertEqual(result["task"], "caption-entity-" + suffix)
+                self.assertEqual(result["delivery_policy"], dict(mode="stop_after_review", stop_after_review=True))
+                self.assertIs(result["merge_allowed"], False)
+                self.assertIs(result["auto_merge_allowed"], False)
+                self.write(PARSER, "# repaired parser\n")
+                self.head = self.commit()
+                self.assertEqual(self.report()["status"], "ok")
+
+    def test_cloud_requires_registered_owner_repository_and_explicit_hold(self):
+        self.pilot(cloud_suffix="20261229")
+        self.git("update-ref", "refs/remotes/origin/main", self.base)
+        for changes in (dict(expected_author_id=None), dict(expected_author_id="26621963"),
+                        dict(expected_head_repo="other/agent-toolkit"), dict(expected_base_ref="main"),
+                        dict(expected_head_ref="fix/caption-entity-20261230"), dict(task=SETUP)):
+            with self.subTest(changes=changes):
+                self.blocked(**changes)
+        self.write(self.metadata, self.task.replace("stop_after_review", "inherit_branch_policy"))
+        self.head = self.commit()
+        self.blocked()
+
+    def test_cloud_rejects_unregistered_and_stale_base_or_unreviewed_merge(self):
+        for changes in (dict(merge=False), dict(advance=True), dict(registration=dict(parent="a" * 40)),
+                        dict(registration=dict(branch=BRANCH)), dict(registration=dict(task=TASK)),
+                        dict(registration=dict(extra=True)), dict(manifest=POINTER)):
+            with self.subTest(changes=changes):
+                self.pilot(cloud_suffix="20261229", **changes)
+                self.blocked()
+        for suffix in ("20261229a", "2026122", "another", "20261229/extra"):
+            with self.subTest(suffix=suffix):
+                self.pilot(cloud_suffix=suffix)
+                self.blocked()
+
+    def test_cloud_rejects_registry_and_extra_file_even_when_listed(self):
+        self.pilot(cloud_suffix="20261229")
+        for extra in ("README.md", self.registry):
+            with self.subTest(extra=extra):
+                self.write(extra, "{}\n")
+                self.write(self.files[-1], self.packet((*self.files, extra)))
+                self.head = self.commit()
+                self.blocked()
+                self.git("restore", "--source", self.base, "--staged", "--worktree", "--", extra)
 
     def test_repository_task_and_git_identity(self):
         self.pilot()

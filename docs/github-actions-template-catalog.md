@@ -333,7 +333,7 @@ uses no reusable workflow refs.
 - **Governed by:**
   - source in `templates/repo-workflow-materialization-manifest.json`
 - **Purpose:**
-  - run the dogfood harness on pull requests to any non-stable base except `main` or `master` when its evaluator, fixtures, workflow assets, manifest, or documentation changes
+  - run the dogfood harness on non-stable pull requests when its evaluator, fixtures, workflow assets, manifest, documentation or `skills/youtube-transcript-archive/**` changes
 
 ### Calls
 - `./.github/workflows/pr-automation-dogfood-reusable.yml`
@@ -491,6 +491,7 @@ uses no reusable workflow refs.
 ### Notes
 - The job name is deliberately exactly `speculoos`; the coordinator rejects wrong-name or wrong-app lookalikes.
 - The task contract must identify the live PR branch and base. Missing, stale, unsafe, or mismatched task metadata fails closed.
+- [Registered caption tasks](speculoos-per-pr-staging.md) use the verified base validator and retain a review hold. The caption entity route checks the exact owner, registered branch and introducing `dev` merge.
 - The local official Speculoos CLI remains the authoring-time validator and publication-packet checker. The hosted job uses the narrower repository-bound contract so the public repository does not need credentials for the private Speculoos source repository.
 - The repository records `dev` explicitly while the independent custom merge controller remains authoritative for the broader any-valid-base-except-`main`/`master` policy.
 

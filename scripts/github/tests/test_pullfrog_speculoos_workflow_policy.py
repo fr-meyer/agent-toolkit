@@ -57,6 +57,25 @@ class PullfrogSpeculoosWorkflowPolicyTests(unittest.TestCase):
         self.assertIn("mkdir -p artifacts/speculoos", self.template)
         self.assertIn("if-no-files-found: warn", self.template)
 
+    def test_caption_validation_uses_verified_base_and_pr_author(self) -> None:
+        self.assertIn("EXPECTED_AUTHOR_ID: ${{ github.event.pull_request.user.id }}", self.template)
+        self.assertIn('"$EXPECTED_HEAD_REF" == "fix/caption-short-times-20261229"', self.template)
+        self.assertIn('"$EXPECTED_HEAD_REF" == fix/caption-entity-*', self.template)
+        self.assertIn('git show "$EXPECTED_BASE_SHA:scripts/github/speculoos_pr_contract.py" > "$trusted"',
+                      self.template)
+        self.assertIn('validator=(python -I "$trusted")', self.template)
+        self.assertIn('validator+=(--expected-author-id "$EXPECTED_AUTHOR_ID")', self.template)
+        self.assertIn('"${validator[@]}"', self.template)
+
+    def test_archive_changes_trigger_provider_free_dogfood_on_non_stable_prs(self) -> None:
+        trigger = "pr-automation-dogfood-pr-trigger.yml"
+        source = (TEMPLATE.parent / trigger).read_text(encoding="utf-8")
+        self.assertEqual(source, (LIVE.parent / trigger).read_text(encoding="utf-8"))
+        self.assertIn("      - 'skills/youtube-transcript-archive/**'\n", source)
+        self.assertIn("      - '!main'\n      - '!master'\n", source)
+        self.assertIn("permissions:\n  contents: read\n", source)
+        self.assertIn("uses: ./.github/workflows/pr-automation-dogfood-reusable.yml", source)
+
     def test_python_entrypoints_are_import_isolated(self) -> None:
         self.assertIn("task_id=\"$(python -I - <<'PY'", self.template)
         self.assertIn(
