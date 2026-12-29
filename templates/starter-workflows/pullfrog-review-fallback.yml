@@ -213,7 +213,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          trusted=trusted-controller/scripts/github
+          trusted="trusted-controller/scripts/github"
           sealed="$RUNNER_TEMP/pullfrog-fallback-preflight"
           mkdir -m 0700 "$sealed"
           # The review contract loads the policy module and its sibling JSON.
