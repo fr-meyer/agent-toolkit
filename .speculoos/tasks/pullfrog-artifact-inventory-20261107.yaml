@@ -1,10 +1,10 @@
 id: pullfrog-artifact-inventory-20261107
 title: Retry complete artifact inventories during remediation
-status: preparing_publication
+status: in_review
 owner: fr-meyer
 branch: fix/pullfrog-artifact-inventory-20261107
 base_branch: dev
-base_sha: d59277166070dcff82cea88adae15c51d2782b2a
+base_sha: 6ab7ddfd3e2c446eb03153256ffe084a12249082
 github:
   issue: null
   pull_request: 111
@@ -24,7 +24,7 @@ acceptance:
 delivery_policy:
   mode: inherit_branch_policy
 publication_boundary:
-  statement: Source review only. No permission to merge, dispatch a pilot, deploy or release.
+  statement: Source review and separate owner-approved integration of this PR into dev only. No auto-merge, pilot, deployment or release.
 documentation_impact:
   status: not_required
   rationale: No documentation change is needed. The retry is internal to the existing bounded history reader and changes neither configuration nor the publication contract.
@@ -32,4 +32,4 @@ validation:
   - python3 -m unittest discover -s scripts/github/tests
   - git diff --check origin/dev...HEAD
 private_data_scan: required
-publish_authority: Owner authorized source publication and normal checks only.
+publish_authority: Owner authorized source publication, normal checks and manual integration of this PR into dev after review.

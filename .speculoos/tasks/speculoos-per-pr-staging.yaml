@@ -1,0 +1,36 @@
+id: speculoos-per-pr-staging
+title: Stage per-PR Speculoos validation on dev
+status: preparing_publication
+owner: fr-meyer
+branch: fix/speculoos-per-pr-legacy-20261107
+base_branch: dev
+base_sha: d59277166070dcff82cea88adae15c51d2782b2a
+github:
+  issue: null
+  pull_request: 110
+  url: https://github.com/fr-meyer/agent-toolkit/pull/110
+scope:
+  - .speculoos/manifest.yaml
+  - .speculoos/tasks/speculoos-per-pr-staging.yaml
+  - docs/speculoos-per-pr-staging.md
+  - scripts/github/speculoos_per_pr_contract.py
+  - scripts/github/tests/test_speculoos_per_pr_staging.py
+  - specs/speculoos-per-pr-staging/commit-message.txt
+  - specs/speculoos-per-pr-staging/pr-body.md
+non_goals:
+  - merging, live remediation, deployment, release or credential changes
+acceptance:
+  - The per-PR staging suite checks exact Git paths, independent identity, policy drift and malformed input.
+  - The existing hosted workflow and validator remain unchanged.
+delivery_policy:
+  mode: inherit_branch_policy
+publication_boundary:
+  statement: Source review only. No permission to merge, dispatch a pilot, deploy or release.
+documentation_impact:
+  status: documented
+  rationale: docs/speculoos-per-pr-staging.md describes the two validation modes and prerequisites for any future activation.
+validation:
+  - python3 -m unittest discover -s scripts/github/tests
+  - git diff --check origin/dev...HEAD
+private_data_scan: required
+publish_authority: Owner authorized source publication and normal checks only.
