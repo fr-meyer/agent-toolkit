@@ -9,6 +9,7 @@ Feature PRs target `dev`. Release/promotion PRs target `main`.
 - Verify the pull request head on Windows and run the archive suite with Python 3.13.
 - Confirm that an interrupted child stops caption retries.
 - Check workflow lint, materialization and reusable workflow references.
+- Treat Python syntax warnings as errors and preserve the metadata fixture bytes exactly.
 
 ## Documentation Impact
 
@@ -26,6 +27,7 @@ docs/github-actions-template-catalog.md records the archive workflow and its can
 - .speculoos/tasks/archive-windows-20261229.yaml
 - docs/github-actions-template-catalog.md
 - skills/youtube-transcript-archive/tests/test_process_interruption.py
+- skills/youtube-transcript-archive/tests/test_youtube_metadata_storage.py
 - specs/archive-windows-20261229/commit-message.txt
 - specs/archive-windows-20261229/pr-body.md
 - templates/repo-workflow-materialization-manifest.json

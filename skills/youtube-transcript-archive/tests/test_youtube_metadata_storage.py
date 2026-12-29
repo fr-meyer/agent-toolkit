@@ -15,7 +15,7 @@ SPEC.loader.exec_module(storage)
 
 
 class MetadataStorageTests(unittest.TestCase):
-    def make_video(self, raw: bytes = b'{"id":"abcdefghijk","title":"caf\u00e9"}\n'):
+    def make_video(self, raw: bytes = b'{"id":"abcdefghijk","title":"caf\\u00e9"}\n'):
         temp = tempfile.TemporaryDirectory()
         video = Path(temp.name) / "abcdefghijk"
         video.mkdir()
