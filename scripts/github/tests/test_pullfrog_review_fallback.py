@@ -575,6 +575,91 @@ class ReviewPublicationClient(FakeClient):
         return super().post(path, payload)
 
 
+class NativeGatePublicationTests(unittest.TestCase):
+    def setUp(self):
+        source = snapshot("success")
+        source["reviews"] = [review(700, complete_body())]
+        source["review_comments"] = []
+        self.coordinator = MODULE.evaluate_snapshot(source)
+        self.assertEqual(self.coordinator["status"], "primary_valid")
+        self.client = FakeClient(body=complete_body(), checks=source["check_runs"])
+
+    def publish(self):
+        return MODULE.publish_gate(
+            self.client, self.coordinator, "https://example.test/run", True, None
+        )
+
+    def assert_skipped(self):
+        result = self.publish()
+        self.assertEqual(result["operation"], "skipped")
+        self.assertEqual(result["status"], "skipped")
+        self.assertIsNone(result["check_run_id"])
+        self.assertFalse(result["conclusion"])
+        handoff = MODULE.dispatch_controller_after_gate(self.client, self.coordinator, result)
+        self.assertEqual(handoff["status"], "not_deliverable")
+        self.assertEqual(self.client.posts, [])
+        self.assertEqual(self.client.patches, [])
+
+    def test_late_native_delivery_cannot_replace_a_completed_gate(self):
+        self.client.checks.append({
+            "id": 900, "app": {"slug": MODULE.GATE_APP}, "name": MODULE.GATE_CHECK_NAME,
+            "external_id": self.coordinator["gate"]["external_id"], "head_sha": HEAD_SHA,
+            "status": "completed", "conclusion": "success",
+        })
+        for pull in (pr(state="closed"), dict(pr(state="closed"), merged=True),
+                     pr(head_sha="3" * 40), pr(base_sha="4" * 40)):
+            with self.subTest(pull=pull):
+                self.client.pull = pull
+                self.assert_skipped()
+
+    def test_close_during_gate_lookup_cannot_patch_or_dispatch(self):
+        self.client.checks.append({
+            "id": 900, "app": {"slug": MODULE.GATE_APP}, "name": MODULE.GATE_CHECK_NAME,
+            "external_id": self.coordinator["gate"]["external_id"], "head_sha": HEAD_SHA,
+        })
+        get = self.client.get
+
+        def close_after_collection(path):
+            response = get(path)
+            if "/check-runs?" in path:
+                self.client.pull["state"] = "closed"
+            return response
+
+        self.client.get = close_after_collection
+        self.assert_skipped()
+
+    def test_stopped_native_verdict_cannot_write_to_an_old_head(self):
+        self.coordinator = MODULE.evaluate_snapshot(snapshot("success"))
+        self.assertEqual(self.coordinator["status"], "stopped")
+        self.client.pull = pr(head_sha="3" * 40)
+        self.assert_skipped()
+
+    def test_stale_fallback_authorization_cannot_pass_preflight(self):
+        self.coordinator = MODULE.evaluate_snapshot(snapshot())
+        self.assertEqual(self.coordinator["status"], "fallback_ready")
+        self.client.pull = pr(state="closed")
+        with self.assertRaises(MODULE.FallbackError):
+            self.publish()
+        self.assertFalse(self.client.posts or self.client.patches)
+
+    def test_unverified_identity_drift_is_not_a_successful_skip(self):
+        for pull in (dict(pr(), number=96), pr(head_repo="someone/fork"),
+                     dict(pr(), user=dict(pr()["user"], id=100)), dict(pr(), draft=True)):
+            with self.subTest(pull=pull):
+                self.client.pull = pull
+                with self.assertRaises(MODULE.FallbackError):
+                    self.publish()
+                self.assertFalse(self.client.posts or self.client.patches)
+
+    def test_active_head_still_requires_the_exact_live_review(self):
+        self.assertEqual(self.publish()["conclusion"], "success")
+        self.client.body = "incomplete review"
+        result = self.publish()
+        self.assertEqual(result["conclusion"], "failure")
+        self.assertNotEqual(result["external_id"], self.coordinator["gate"]["external_id"])
+        self.assertEqual(len(self.client.posts), 2)
+
+
 class PullfrogReviewDraftPublicationTests(unittest.TestCase):
     def identity_preflight(self):
         return {

@@ -95,5 +95,5 @@ gates:
     - hosted-review-fallback-pilot-separate-approval
     - composite-review-gate-consumers-validated
     - required-check-migration-separate-approval
-current_task: repair-publisher-20261229
-current_task_metadata: .speculoos/tasks/repair-publisher-20261229.yaml
+current_task: cloud-review-event-scope
+current_task_metadata: .speculoos/tasks/cloud-review-event-scope.yaml

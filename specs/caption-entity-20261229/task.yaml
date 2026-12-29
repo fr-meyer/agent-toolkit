@@ -1,0 +1,20 @@
+id: caption-entity-20261229
+title: Preserve literal nonbreaking-space entity names in WebVTT captions
+branch: fix/caption-entity-20261229
+owner: fr-meyer
+base_branch: dev
+base_sha: fb37ddd4308e8a73da9fde109ef0109243976b2e
+status: preparing_publication
+scope:
+  - skills/youtube-transcript-archive/scripts/archive_youtube_transcript.py
+  - skills/youtube-transcript-archive/tests/test_archive_youtube_transcript.py
+  - specs/caption-entity-20261229/commit-message.txt
+  - specs/caption-entity-20261229/pr-body.md
+  - specs/caption-entity-20261229/task.yaml
+delivery_policy:
+  mode: stop_after_review
+  reason: A separate owner decision is required for integration.
+validation:
+  - Run the archive suite covering literal entity names and genuine whitespace.
+  - Require equivalent Linux and native Windows results.
+private_data_scan: required

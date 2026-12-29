@@ -42,7 +42,7 @@ For exact source-to-target bindings, also consult:
 | Pullfrog review entrypoint | Starter | `templates/starter-workflows/pullfrog.yml` | `.github/workflows/pullfrog.yml` | Bounded, non-pushing Pullfrog entrypoint retained while unattended remediation stays approval-gated |
 | Pullfrog cloud coordinator (dry run) | Starter | `templates/starter-workflows/pullfrog-cloud-coordinator-dry-run.yml` | `.github/workflows/pullfrog-cloud-coordinator-dry-run.yml` | Provider-free exact-head state-machine evaluator with read-only GitHub collection and sanitized receipts |
 | Speculoos PR gate | Starter | `templates/starter-workflows/speculoos.yml` | `.github/workflows/speculoos.yml` | Read-only exact-head Speculoos policy and publication-contract evidence for non-stable PRs |
-| Speculoos Trusted Canary | Starter | `templates/starter-workflows/speculoos-trusted-canary.yml` | `.github/workflows/speculoos-trusted-canary.yml` | Signed shadow evidence for same-repository test branches targeting `dev`. See [the validation procedure](speculoos-per-pr-staging.md). |
+| Speculoos Trusted Canary | Starter | `templates/starter-workflows/speculoos-trusted-canary.yml` | `.github/workflows/speculoos-trusted-canary.yml` | Signed shadow evidence for same-repository shadow branches targeting `dev` with a changed `specs/speculoos-shadow-*/task.yaml`. See [the validation procedure](speculoos-per-pr-staging.md). |
 
 ## Asset details
 
@@ -333,7 +333,7 @@ uses no reusable workflow refs.
 - **Governed by:**
   - source in `templates/repo-workflow-materialization-manifest.json`
 - **Purpose:**
-  - run the dogfood harness on pull requests to any non-stable base except `main` or `master` when its evaluator, fixtures, workflow assets, manifest, or documentation changes
+  - run the dogfood harness on non-stable pull requests when its evaluator, fixtures, workflow assets, manifest, documentation or `skills/youtube-transcript-archive/**` changes
 
 ### Calls
 - `./.github/workflows/pr-automation-dogfood-reusable.yml`
@@ -414,7 +414,7 @@ uses no reusable workflow refs.
 - **Purpose:**
   - recognize only the two literal apostrophe variants of the recorded Sol cybersecurity-policy refusal
   - authorize at most one `openai/gpt-astra` / `xhigh` Pullfrog review for an unchanged exact PR head and base
-  - emit the composite exact-head `pullfrog-review-gate` without treating a failed raw primary check as clean
+  - recheck native deliveries before publishing `pullfrog-review-gate` and skip closed or superseded revisions without a new check
   - keep review evidence separate from remediation, publication, approval, merge, settings, and required-check authority
 
 ### Security boundary
@@ -491,6 +491,7 @@ uses no reusable workflow refs.
 ### Notes
 - The job name is deliberately exactly `speculoos`; the coordinator rejects wrong-name or wrong-app lookalikes.
 - The task contract must identify the live PR branch and base. Missing, stale, unsafe, or mismatched task metadata fails closed.
+- [Registered caption tasks](speculoos-per-pr-staging.md) use the verified base validator and retain a review hold. The caption entity route checks the exact owner, registered branch and introducing `dev` merge.
 - The local official Speculoos CLI remains the authoring-time validator and publication-packet checker. The hosted job uses the narrower repository-bound contract so the public repository does not need credentials for the private Speculoos source repository.
 - The repository records `dev` explicitly while the independent custom merge controller remains authoritative for the broader any-valid-base-except-`main`/`master` policy.
 

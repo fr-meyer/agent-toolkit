@@ -80,7 +80,8 @@ def _valid_identity(binding: dict[str, Any]) -> bool:
         and isinstance(binding.get("head_ref"), str)
         and binding["head_ref"].startswith("test/speculoos-shadow-")
         and isinstance(binding.get("task"), str)
-        and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", binding["task"]) is not None
+        and len(binding["task"]) <= 128
+        and re.fullmatch(r"speculoos-shadow-[A-Za-z0-9._-]+", binding["task"]) is not None
         and isinstance(binding.get("report_sha256"), str)
         and HEX.fullmatch(binding["report_sha256"]) is not None
     )

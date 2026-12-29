@@ -44,7 +44,7 @@ class PublisherTest(unittest.TestCase):
         checks = [dict(name=name, status="passed", detail="trusted_head=" + MAIN)
                   for name in sorted(A.REQUIRED_CHECKS)]
         report = A._canonical(dict(schema="agent-toolkit-speculoos-pr-contract/v1",
-            status="ok", task_source="per-pr", task="canary", repository=A.REPO, checks=checks,
+            status="ok", task_source="per-pr", task="speculoos-shadow-fixture", repository=A.REPO, checks=checks,
             blockers=[], head_ref=BRANCH, head_sha=HEAD, base_ref="dev", base_sha=BASE))
         binding = A.produce(report, repository_id=42, pr_number=108, head_ref=BRANCH,
                             head_sha=HEAD, base_ref="dev", base_sha=BASE, source_sha=MAIN,

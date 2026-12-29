@@ -32,8 +32,8 @@ assert attestation_spec and attestation_spec.loader
 attestation = importlib.util.module_from_spec(attestation_spec)
 attestation_spec.loader.exec_module(attestation)
 
-TASK = "canary-public-evidence"
-HEAD_REF = "test/speculoos-shadow-canary-public-evidence"
+TASK = "speculoos-shadow-canary-public-evidence"
+HEAD_REF = f"test/{TASK}"
 DOC = "docs/canary-public-evidence.md"
 TASK_PATH = f"specs/{TASK}/task.yaml"
 BODY_PATH = f"specs/{TASK}/pr-body.md"
@@ -266,7 +266,7 @@ Feature PRs target `dev`. Release/promotion PRs target `main`.
         self.assertEqual(self.report()["status"], "ok")
 
     def test_shared_policy_change_fails_closed(self):
-        self.write(".speculoos/manifest.yaml", "current_task: canary-public-evidence\n")
+        self.write(".speculoos/manifest.yaml", f"current_task: {TASK}\n")
         self.write_packet(files=[DOC, TASK_PATH, BODY_PATH, MESSAGE_PATH, ".speculoos/manifest.yaml"])
         self.commit()
         self.assert_blocked("per-PR evidence cannot change governed policy or workflow surfaces")

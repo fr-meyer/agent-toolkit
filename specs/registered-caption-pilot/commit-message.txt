@@ -1,0 +1,3 @@
+Bind one caption task to a reviewed base without changing protected files in the repair PR
+
+Task registered-caption-pilot. Feature PRs target `dev`. Release/promotion PRs target `main`.

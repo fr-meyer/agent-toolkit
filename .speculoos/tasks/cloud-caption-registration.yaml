@@ -1,0 +1,47 @@
+id: cloud-caption-registration
+title: "Validate registered caption repairs against the reviewed base and run automation checks automatically"
+status: preparing_publication
+owner: fr-meyer
+branch: feat/cloud-caption-registration
+base_branch: dev
+base_sha: e52458fc6bd981310f2b937c4327812a80a011cc
+github:
+  issue: null
+  pull_request: null
+  url: null
+scope:
+  - ".github/workflows/pr-automation-dogfood-pr-trigger.yml"
+  - ".github/workflows/speculoos.yml"
+  - ".speculoos/manifest.yaml"
+  - ".speculoos/registered-cloud-caption.json"
+  - ".speculoos/tasks/cloud-caption-registration.yaml"
+  - "docs/github-actions-template-catalog.md"
+  - "docs/speculoos-per-pr-staging.md"
+  - "scripts/github/speculoos_pr_contract.py"
+  - "scripts/github/tests/test_pullfrog_speculoos_workflow_policy.py"
+  - "scripts/github/tests/test_speculoos_registered_caption.py"
+  - "specs/cloud-caption-registration/commit-message.txt"
+  - "specs/cloud-caption-registration/pr-body.md"
+  - "templates/starter-workflows/pr-automation-dogfood-pr-trigger.yml"
+  - "templates/starter-workflows/speculoos.yml"
+non_goals:
+  - "No merge of the caption repair, stable branch promotion or production rollout."
+  - "No changes to the canary, publisher authority, credential handling or branch protections."
+acceptance:
+  - "Reject unregistered or stale task packets, forks, unexpected authors and files outside the registered scope."
+  - "Retain review-only delivery and check that each workflow matches its template."
+  - "Run validation, materialization and workflow checks."
+delivery_policy:
+  mode: stop_after_review
+  reason: Independent verification is required before owner-authorized integration.
+publication_boundary:
+  statement: Changes target dev and reach main only through the separate stable PR.
+documentation_impact:
+  status: documented
+  rationale: "docs/speculoos-per-pr-staging.md documents owner identity, scope, registration expiry and the review hold. docs/github-actions-template-catalog.md describes the new archive path trigger."
+validation:
+  - "python3 -IB -m unittest discover -s scripts/github/tests -p 'test_speculoos*.py'"
+  - "python3 -IB -m unittest discover -s scripts/github/tests -p 'test_pullfrog_speculoos*.py'"
+  - "git diff --check origin/dev...HEAD"
+private_data_scan: required
+publish_authority: Owner authorized qualification, review and verified integration.

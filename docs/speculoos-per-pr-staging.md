@@ -1,6 +1,6 @@
 # Per-PR Speculoos evidence staging
 
-The current `speculoos` workflow deliberately follows
+The default `speculoos` workflow follows
 `.speculoos/manifest.yaml` `current_task` and validates that task's complete
 publication packet. A separate draft canary uses its own packet under
 `specs/<task>/` instead of changing the repository-wide current task. The
@@ -17,12 +17,75 @@ the candidate checkout's existing `speculoos.yml` source-to-live mapping.
 Invalid UTF-8 input
 returns a blocked report.
 
+## Registered caption task
+
+The existing `speculoos` job accepts one separately reviewed registration on
+the exact `dev` revision introducing `.speculoos/registered-caption.json`.
+The first parent must match the registered parent and lack the registration.
+An advance of `dev` expires the registration. The global manifest stays on
+`registered-caption-pilot` throughout the caption PR.
+
+Only the same-repository branch `fix/caption-short-times-20261229` uses this
+route. The workflow loads its validator from the checked base commit. It
+requires an exact base ancestor, a new `specs/caption-short-times-20261229/`
+packet containing `task.yaml`, `pr-body.md` and `commit-message.txt`, and
+modifications to the archive parser and its existing test file. It rejects
+additional changes, links and mode changes. The task names the full base SHA
+and requires `stop_after_review`. A failed registration stops validation.
+
+## Registered caption entity tasks
+
+The owner can propose a new caption entity task through a reviewed setup PR
+into `dev`. The setup selects `cloud-caption-registration` or
+`cloud-review-event-scope` in the manifest and adds or replaces `.speculoos/registered-cloud-caption.json`. The file
+names one exact `task`, its `branch` and the full `parent` commit of `dev`
+before the merge. The first task is `caption-entity-20261229` on
+`fix/caption-entity-20261229`. Future registrations use the same prefix
+and an eight-digit date suffix. The event routing setup replaces that
+registration with `caption-entity-20261230` to check literal angle brackets.
+A branch name alone grants no access.
+
+The setup must merge with two parents. The second parent must descend from
+the first and have the same tree as the merge. Each registration expires
+when `dev` advances. A new registration requires a new reviewed setup merge.
+The earlier short-timestamp pilot keeps its original branch and base rules.
+
+For `fix/caption-entity-*`, Speculoos loads the validator from the verified
+base and checks the PR author's numeric owner ID from the GitHub event. It
+rejects forks, other authors, other bases, stale or mismatched registrations
+and changes to the registration itself. The same five-file inventory and
+mandatory `stop_after_review` policy apply as for the short-timestamp pilot.
+The initial parser docstring and a later repair both count as modifications
+of the same file. The contract checks paths and modes. The repair controller
+must separately check the proposed edit and its tests.
+
+Archive skill changes also trigger the provider-free PR automation checks
+on non-stable bases. These checks and the registration confer no authority
+to execute a repair, write to the branch or merge.
+
+All other branches retain manifest validation. The existing checks for
+private data, publication scope, actors, workflow materialization and
+release wording still run. The coordinator continues to inspect the full
+diff. The registration grants no execution, publication or merge authority.
+The restricted signing workflow is separate.
+
 ## Signed shadow run
 
 The owner-only Actions event policy covers only
 `.github/workflows/speculoos-trusted-canary.yml` on `pull_request_target`.
-The workflow accepts only a same-repository `test/speculoos-shadow-*` branch
-targeting `dev`. It checks its own workflow ref and SHA against the public
+Open a shadow PR from a same-repository `test/speculoos-shadow-*` branch
+into `dev`. Choose a task ID beginning with `speculoos-shadow-` and add
+`specs/<task-id>/task.yaml` with the matching ID. Keep `pr-body.md` and
+`commit-message.txt` in that directory. PR #108 uses
+`specs/speculoos-shadow-canary-20261106/task.yaml`.
+
+The event filter selects changes to `specs/speculoos-shadow-*/task.yaml`.
+An ordinary caption repair falls outside this filter. A matching path
+alone grants no authority. The validator job still checks the repository
+and branch, and the signing and verification code requires a shadow task ID.
+An absent canary run supplies no signed evidence.
+
+The workflow checks its own ref and SHA against the public
 remote's current symbolic HEAD on `main` before loading the trusted validator.
 It fetches PR and base Git objects into a separate bare repository. No step
 executes a script from the PR or installs its dependencies.
