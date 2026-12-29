@@ -1,0 +1,3 @@
+Reuse transcript captures and stop on blocked access
+
+Task transcript-archive-blocks. Feature PRs target `dev`. Release/promotion PRs target `main`.

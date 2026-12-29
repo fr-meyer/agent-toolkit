@@ -1,10 +1,10 @@
 id: standalone-pr-automation-20261117
 title: Standalone explicit-request bounded Pullfrog controller and admission diagnostic
-status: preparing_publication
+status: in_review
 owner: fr-meyer
 branch: feat/standalone-pr-automation-20261117
 base_branch: dev
-base_sha: d59277166070dcff82cea88adae15c51d2782b2a
+base_sha: 4d310d5432991abe06023eddef2b120489eb0a9d
 github:
   issue: null
   pull_request: 113
@@ -36,7 +36,7 @@ delivery_policy:
   mode: stop_after_review
   reason: Owner approved a standalone implementation with no auto-merge; hosted runtime, publisher and live write pilot remain qualification gates.
 publication_boundary:
-  statement: Source-only broker-mediated feature PR under owner-approved standalone implementation plan. Hosted activation, exact CLI and Decision routes, durable claim qualification and first live write pilot remain explicit gates. No auto-merge.
+  statement: Manual integration into dev was separately authorized for this reviewed PR. Automated delivery still stops after review. No provider call, live pilot, auto-merge, release or activation.
 documentation_impact:
   status: documented
   rationale: README, catalog and docs/standalone-pr-automation.md distinguish source, diagnostic and live acceptance.
@@ -47,7 +47,7 @@ validation:
   - scripts/github/validate_pullfrog_workflow.sh
   - git diff --check origin/dev...HEAD
 private_data_scan: required
-publish_authority: Owner approved the complete standalone plan and parallel fastest implementation on 2026-11-17; only the reviewed source PR is prepared here. No serving activation, merge, recurring cost or live provider call.
+publish_authority: Owner approved the standalone source plan and separately authorized manual integration of this PR into dev after review. No recurring cost, provider call, activation or stable-branch merge.
 next_action_v2_source:
   branch: feat/standalone-decision-router-20261120
   baseline: d9155ea274499c8665c8ad21ae51f5cec7caf939

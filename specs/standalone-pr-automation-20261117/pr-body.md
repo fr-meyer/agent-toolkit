@@ -51,13 +51,13 @@ README.md, docs/github-actions-template-catalog.md and docs/standalone-pr-automa
 
 ## Publication Boundary
 
-Source-only branch/PR approval does not authorize any credential change, provider call, deployment, release, serving activation or merge. Those remain separate exact-scope approval and qualification gates. No auto-merge.
+The owner separately authorized manual integration of this PR into `dev` after review and normal checks. No auto-merge, credential or settings changes, live pilot, deployment or release.
 
 ## Approval And Rollback
 
 Owner approved the standalone plan and parallel implementation on 2026-11-17
 and the amended Decision-routing implementation on 2026-11-20.
-Only this source PR is proposed. No auto-merge or serving activation. Rollback is
+The separate integration approval covers this PR into `dev` only. Rollback is
 to close the source PR or revert a separately approved merge; preserve journals,
 recovery branches and evidence. Existing unrelated task holds are unchanged.
 

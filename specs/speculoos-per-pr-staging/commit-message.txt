@@ -1,0 +1,3 @@
+Stage per-PR Speculoos validation on dev
+
+Task speculoos-per-pr-staging. Feature PRs target `dev`. Release/promotion PRs target `main`.
