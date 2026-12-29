@@ -1,0 +1,3 @@
+Keep archive manifests portable and validate reused no-caption captures
+
+Task archive-release-validation-20261229. Feature PRs target `dev`. Release/promotion PRs target `main`.

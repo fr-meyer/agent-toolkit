@@ -55,6 +55,8 @@ Use this canonical layout under `archive_root/<video_id>/`:
 
 Do not create parallel near-duplicate folders for the same video ID. Language variants belong in language-specific subfolders inside the same video folder unless the user explicitly requests a different archive structure. Resolve metadata only through `manifest.json` and the shared storage helper; never require or fall back to `metadata.json` when the manifest declares compressed storage.
 
+Paths in `manifest.files` are relative to the video directory and use forward slashes on every platform, including Windows. Keep absolute paths and parent traversal out of the manifest.
+
 ## Duplicate policy
 
 Check local captures **before any network request**. The extraction CLI fetches remote metadata even when it eventually reports `reused`.
@@ -183,7 +185,7 @@ If the helper generated a placeholder report, read the transcript and replace th
 
 Before final response:
 - validate the metadata generation selected by `manifest.json` through the shared storage helper, then confirm `subtitles-list.txt`, raw subtitle file, cleaned transcript, and `report.md` exist
-- for metadata-only no-caption entries, validate the manifest-selected metadata through the shared storage helper, then confirm `subtitles-list.txt` and `report.md` exist and the manifest status is `metadata-only-no-captions`
+- for metadata-only no-caption entries, validate the manifest-selected metadata through the shared storage helper, then confirm `subtitles-list.txt` and `report.md` exist and the stored manifest status is `metadata-only-no-captions`. A later batch may report `reused` for the operation. The stored capture still has `transcript_source: none` and needs no caption summary
 - confirm `report.md` identifies source URL, video ID, title, channel, language, transcript source, and archival timestamp
 - confirm no video/audio file was downloaded for transcript-only requests
 - for completed batches, validate against the generated manifest. Check that `needs_summary` is empty after summary sync, transcript paths exist, metadata-only entries explain the absence of captions and no media files are present

@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -1443,6 +1445,78 @@ class MetadataOnlyArchiveTests(unittest.TestCase):
 class BatchArchiveTests(unittest.TestCase):
     def setUp(self) -> None:
         self.module = load_module(BATCH_SCRIPT, "archive_youtube_batch")
+
+    def test_second_no_caption_batch_reuses_compressed_capture_and_syncs(self) -> None:
+        archive = load_module()
+        info = {"id": "nocaps", "title": "No captions", "subtitles": {}, "automatic_captions": {}}
+
+        def provider(cmd):
+            outputs = {"--skip-download": json.dumps(info), "--list-subs": "No captions", "--version": "test"}
+            return subprocess.CompletedProcess(cmd, 0, stdout=outputs[cmd[1]], stderr="")
+
+        # Run the actual single-video CLI in process, including its reuse branch.
+        def run_helper(cmd, **kwargs):
+            self.assertEqual([sys.executable, str(SCRIPT)], cmd[:2])
+            with mock.patch.object(sys, "argv", cmd[1:]), mock.patch.object(sys, "stdout", io.StringIO()) as output:
+                code = archive.main()
+            return subprocess.CompletedProcess(cmd, code, stdout=output.getvalue(), stderr="")
+
+        with (
+            tempfile.TemporaryDirectory() as tmp_s,
+            mock.patch.object(archive, "run", side_effect=provider),
+            mock.patch.object(self.module.subprocess, "run", side_effect=run_helper) as helper,
+        ):
+            root = Path(tmp_s).resolve()
+            capture = root / "nocaps" / "manifest.json"
+            batch = root / "batch.json"
+
+            def run_batch(*args):
+                cmd = ["batch", "--batch-manifest", str(batch), "--require-summaries", *args]
+                with mock.patch.object(sys, "argv", cmd), mock.patch.object(sys, "stdout", io.StringIO()):
+                    self.assertEqual(0, self.module.main())
+                return json.loads(batch.read_text(encoding="utf-8"))
+
+            inputs = ["--archive-root", str(root), "--yt-dlp-bin", sys.executable, "nocaps"]
+            first = run_batch(*inputs)
+            self.assertEqual("metadata-only-no-captions", first["entries"][0]["status"])
+            self.assertEqual("compressed", first["entries"][0]["manifest"]["metadata_storage"]["state"])
+            original = capture.read_bytes()
+            for payload in (run_batch(*inputs), run_batch("--sync-from-reports")):
+                entry = payload["entries"][0]
+                self.assertEqual("reused", entry["status"])
+                self.assertEqual("none", entry["transcript_source"])
+                self.assertIsNone(entry["transcript_path"])
+                self.assertEqual([], entry["validation_errors"])
+                self.assertEqual(1, payload["counts"]["metadata_only"])
+                self.assertEqual(0, payload["counts"]["caption_backed"])
+                self.assertEqual([], payload["needs_summary"])
+            self.assertEqual(2, helper.call_count)
+            self.assertEqual(original, capture.read_bytes())
+
+    def test_reuse_does_not_excuse_a_missing_transcript_or_inconsistent_capture(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_s:
+            root = Path(tmp_s)
+            folder = root / "abc123"
+            folder.mkdir()
+            files = ["manifest.json", "metadata.json", "subtitles-list.txt", "report.md"]
+            for name in files:
+                (folder / name).write_text("{}\n", encoding="utf-8")
+            manifest = {"video_id": "abc123", "files": files, "status": "created", "transcript_source": "automatic"}
+            (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            entry = {**manifest, "status": "reused", "manifest": {**manifest, "status": "reused"}}
+            self.assertIn("missing cleaned transcript path", self.module.validate_entry(root, entry))
+            entry["transcript_source"] = entry["manifest"]["transcript_source"] = "none"
+            self.assertTrue(self.module.validate_entry(root, entry))
+
+            manifest.update(status="metadata-only-no-captions", transcript_source="none")
+            (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            self.assertEqual([], self.module.validate_entry(root, entry))
+            self.assertTrue(self.module.validate_entry(root, {**entry, "status": "failed"}))
+            wrong_video = {**entry, "manifest": {**entry["manifest"], "video_id": "xyz789"}}
+            self.assertTrue(self.module.validate_entry(root, wrong_video))
+            (folder / "report.md").unlink()
+            errors = self.module.validate_entry(root, entry)
+            self.assertTrue(any("listed archive file is missing: report.md" in error for error in errors))
 
     def test_build_batch_index_summarizes_caption_and_metadata_entries(self) -> None:
         entries = [
