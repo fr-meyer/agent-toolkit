@@ -1,6 +1,6 @@
 # Pullfrog review-model fallback audit and rollout
 
-## Scope and current incident
+## Scope and original incident
 
 This design handles one narrow failure mode in the Pullfrog review path: the
 primary `openai/gpt-sol` review fails with the exact OpenAI cybersecurity-policy
@@ -32,8 +32,7 @@ workflow-policy test is now executed directly with `python3 -I`, so an adjacent
 candidate-controlled standard-library namesake such as `json.py` is not added to
 the import path. A regression test proves the namesake is not imported, and the
 destination-guard suite explicitly asserts that every fallback authority file is
-protected. The hosted inline finding remains unresolved until this change is
-published and Pullfrog re-reviews the resulting exact head.
+protected. Only a fresh review on the corrected head can resolve the original finding.
 
 ## Model and action audit
 
@@ -41,6 +40,17 @@ The repository remains pinned to
 `pullfrog/pullfrog@25a837a2b078177c3acdce790506d1fd1acedd82`
 (`v0.1.102`). That action exposes per-run `model`, `effort`, `push`, `shell`,
 `progress_comments`, and `output_schema` inputs.
+
+The action bootstrap at that revision normally resolves `pullfrog@^0.1.102`,
+so an immutable action ref alone does not pin the executed npm CLI. Every
+repository-owned Pullfrog action step therefore sets
+`PULLFROG_FORCE_LOCAL_CLI: '1'`. The action runs the checked-out `v0.1.102`
+source and its frozen lockfile instead of floating to a later `0.1.x` package.
+Fallback and remediation-analysis provider steps map the job-scoped read token
+as `GH_TOKEN`, which prevents those non-publisher phases from minting a broader
+MCP token. The primary native review intentionally does not override `GH_TOKEN`:
+it must exchange its OIDC identity for the scoped GitHub App token used to
+publish the review.
 
 At the pinned revision:
 
@@ -81,8 +91,10 @@ The fallback controller:
 2. resolves the linked Actions run and requires the trusted
    `.github/workflows/pullfrog.yml` workflow, `workflow_dispatch`, and
    `pullfrog[bot]` actor;
-3. re-reads the live same-repository open PR and requires unchanged exact head
-   and base SHAs;
+3. re-reads the live same-repository open PR and current repository-owned
+   trusted-author policy, then requires unchanged exact base/head repositories,
+   refs, SHAs, author ID/login/type, policy schema/digest, and derived identity
+   digest;
 4. requires exactly one failed `Run review-only agent` step and no other
    failed step;
 5. requires exactly one failure annotation whose text exactly equals one of
@@ -91,8 +103,9 @@ The fallback controller:
 7. rejects fallback when a complete exact-head Pullfrog verdict already exists;
 8. records partial exact-head reviews/comments only as counts and digests, never
    as raw receipt text;
-9. treats the exact-head initial composite gate as the durable attempt claim and
-   rejects every fresh duplicate evaluation for that head;
+9. treats the composite gate bound to the complete identity digest, evidence
+   profile, and evidence digest as the durable attempt claim, and rejects every
+   fresh duplicate evaluation for that exact identity;
 10. permits provider execution only on `github.run_attempt == 1`, with the same
     invariant rechecked by the trusted preflight, so failed-job and individual-job
     reruns cannot consume another Astra attempt;
@@ -104,11 +117,18 @@ A native complete verdict requires an exact-head Pullfrog review with a
 nonempty body and Pullfrog's completion marker, trusted exact-head `pullfrog`
 and `pullfrog-approval` checks from the Pullfrog App in one check suite, and no
 unresolved Pullfrog review thread. A scoped fallback or Sol re-review instead
-uses the `review-only` evidence profile because its short-lived token has no
-check-write authority. The separate trusted publisher supplies the composite
-gate only after it re-reads and matches the authoritative review ID and current
-evidence digest. Inline comments attached to an empty-body, failed review remain
-evidence to reconcile, but do not manufacture a complete verdict.
+uses the `review-only` evidence profile because the separate publisher's
+short-lived review token has no check-write authority. The gate finalizer
+supplies the composite gate only after it re-reads and matches the authoritative
+review ID and current evidence digest. Inline comments attached to an empty-body,
+failed review remain evidence to reconcile, but do not manufacture a complete
+verdict.
+
+Every fallback result receipt, exact-head re-review receipt, reconciliation
+record, gate publication, and controller handoff carries the same identity
+digest. Each trusted transition reconstructs it from the live PR and current
+repository-owned policy, so author or policy drift cannot inherit an earlier
+review result or gate.
 
 After a remediation commit, a finding-free Sol re-review may enter the explicit
 `reconciliation_required` state when only prior `pullfrog[bot]` threads remain
@@ -134,37 +154,64 @@ Its jobs separate authority:
 1. **Evaluate** has only Actions/check/content/PR read access.
 2. **Publish initial gate** has check-write authority but no provider identity
    or content/PR write authority.
-3. **Run fallback** has Pullfrog OIDC plus content/PR read access. Immediately
-   before provider execution, the sealed trusted controller exchanges the runner
-   OIDC assertion for one short-lived Pullfrog App installation token scoped
-   exactly to `contents: read` and `pull_requests: write`. That lease is forced
-   through the action's documented external `GH_TOKEN` route, so Pullfrog can
-   publish its bot-authored review without minting its normal MCP token with
-   content, issue, check, and action-dispatch write scopes. The provider still
-   has no check, action-dispatch, content-write, approval, merge, or publication
-   credential beyond the narrow review authority. Pullfrog is forced to
-   `push: disabled`, `shell: restricted`, and a strict structured output schema.
-   The lease is revoked after result capture, and both its exact scope receipt
-   and successful revocation are required for a valid verdict.
-4. **Finalize** has check-write plus read access, no provider identity, and no
-   publication or merge credential. It accepts only a structured result whose
+3. **Run fallback analysis** has Pullfrog OIDC plus content/PR read access. It
+   receives only the job-scoped read token as `GH_TOKEN`, forces the immutable
+   checked-out CLI, runs Astra with `push: disabled`, `shell: restricted`, and a
+   strict structured-output schema, and uploads only a bounded untrusted review
+   draft. Before removing the trusted checkout, the workflow seals the
+   preflight program, review contract, trusted author module and its adjacent
+   policy JSON together. The isolated preflight reads that policy from the
+   trusted directory. The analysis job cannot publish a review or obtain content, issue, check,
+   action-dispatch, approval, merge, or branch-write authority.
+4. **Publish review** has no model or provider process. It re-reads the live
+   exact PR identity before minting one short-lived Pullfrog App installation
+   token scoped exactly to `contents: read` and `pull_requests: write`. Its
+   trusted publisher validates the bounded draft, neutralizes provider
+   mentions, HTML, and active Markdown, rejects control and bidirectional
+   characters, re-fetches and compares the
+   complete repository/PR/base/head/ref/author/policy identity with that
+   preflight after the token exists, rejects marker injection, duplicate
+   findings, conflicting complete reviews, and identity drift,
+   publishes at most one exact-head comment review, and revokes the token.
+   Both review producers use `pullfrog-review-draft.v2`. Every finding names
+   its diff side and line. A deletion uses `LEFT` with the original line number,
+   including on a removed file. Additions and context use `RIGHT` with the new
+   line number. The publisher rejects a missing or unknown side and forwards
+   the validated side to the review API.
+5. **Finalize** has check-write plus read access, no provider identity, and no
+   review-publication or merge credential. It accepts only a structured result whose
    repository, PR, head, base, model, effort, review ID, verdict, and finding
    count validate against fresh GitHub state and an exact-head Pullfrog review
    footer showing `gpt-6-astra`. Every associated finding comment must belong to
-   Pullfrog, bind to that exact head, and match the structured count; a clean
-   verdict must have zero comments.
+   Pullfrog and bind to that exact head. The structured finding count must match
+   the canonical contract count, including a summary-only finding; a clean
+   verdict must have zero canonical findings.
 
-Only bounded action outcome/result files and sanitized lease/revocation receipts
-cross from the provider job to the trusted finalizer. No token value, patch,
-provider credential, prompt, raw log, or content/check/action-dispatch write
-token crosses the provider boundary. Failed-job reruns skip the entire provider
-job via `github.run_attempt == 1`; when the first attempt already persisted its
-bounded artifact, a later attempt may rerun only the fresh validator and gate
-finalizer. The trusted default-branch finalizer alone has check-write plus
+Only the bounded review draft and provider outcome cross from the provider job
+to the trusted publisher. Only bounded publication results and sanitized
+lease/revocation receipts then cross to the trusted finalizer. No token value,
+patch, provider credential, prompt, raw log, or content/check/action-dispatch
+write token crosses the provider boundary. Failed-job reruns skip the provider
+job via `github.run_attempt == 1`; when an explicitly authorized or globally
+enabled first attempt already persisted its bounded artifact, a later attempt
+may rerun only the fresh validator and gate finalizer while that authorization
+remains active. A disabled evaluation and its reruns cannot enter finalization
+recovery or consume the unused provider attempt. The trusted default-branch finalizer alone has check-write plus
 workflow-dispatch authority. After publishing, it re-reads the live open PR,
 gate, contract status, evidence profile/digest, and expected conclusion before
 one exact-PR/head controller handoff; in-progress, invalid, stale, drifted, or
 digest-mismatched gates do not dispatch.
+
+The pinned runtime can still maintain its selected OpenAI subscription
+credential. When `CODEX_AUTH_JSON` rotates, the action's always-run post-hook
+PUTs the refreshed chain back to Pullfrog. For a credential loaded from the
+runtime pool, the main step first persists the opaque selection receipt and the
+post-hook can use only `/api/runtime/credentials` with that receipt; this is a
+provider-credential maintenance write, not GitHub authority. These workflows do
+not map a provider credential from workflow secrets, so the receipt-less generic
+`/api/runtime/secret` branch is not expected. The first hosted pilot must verify
+the selected repository binding and post-hook behavior and stop if the runtime
+uses a receipt-less credential route.
 
 ## Composite required check
 
@@ -179,12 +226,22 @@ evidence profile, and evidence digest. The check is:
   bounded remediation but can never authorize merge;
 - failed with a distinct non-canonical digest for every invalid state, including
   Astra refusal, malformed output, token-scope or revocation failure,
-  review/model mismatch, drift, API failure, or duplicate attempt. That digest
-  cannot match current canonical findings evidence or authorize remediation.
+  review/model mismatch, saved-versus-live review drift, API failure, or
+  duplicate attempt. That digest cannot match current canonical findings
+  evidence or authorize remediation.
 
 While Astra activation is disabled, a recognized refusal publishes
-`action_required` and cannot invoke the fallback provider. Complete primary Sol
-reviews are still evaluated and can publish a success gate.
+`action_required` and cannot invoke the fallback provider. That disabled
+evaluation does not consume the one provider attempt; any non-`action_required`
+gate for the same exact identity still blocks a duplicate attempt. Complete
+primary Sol reviews are still evaluated and can publish a success gate.
+
+The evaluator runs after completion of either native `pullfrog` check. When the
+`pullfrog-approval` companion completes, the controller resolves the primary
+`pullfrog` check from the same exact head and check suite, then reconstructs the
+contract so an earlier missing-approval failure can converge. Structured result
+finding counts are compared with the canonical contract count, including one
+summary finding when a complete non-clean review has no inline comments.
 
 Branch protection should eventually require `pullfrog-review-gate`, not the raw
 `pullfrog` run-status check: the original Sol check remains failed after an
@@ -203,10 +260,11 @@ or merge. Activation requires separate approval for each of these stages:
 1. publish the implementation through the approved App/Mergeguez lane;
 2. place the trusted controller on the serving default branch without enabling
    the fallback variable;
-3. confirm the scoped Pullfrog App lease can run Astra, authors the review as
-   `pullfrog[bot]`, carries only `contents: read` plus `pull_requests: write`,
-   revokes successfully, and exposes no content/check/action-dispatch or
-   publication/merge credential;
+3. confirm the read-only, exact-version Astra analysis completes without
+   minting a broader MCP token, then confirm the separate publisher lease authors
+   the review as `pullfrog[bot]`, carries only `contents: read` plus
+   `pull_requests: write`, revokes successfully, and exposes no content/check,
+   action-dispatch, approval, merge, or branch-write credential;
 4. manually pilot one exact PR/head/base with `authorize_fallback: true`;
 5. prove Astra behavior, exact-head structured output, partial-comment
    reconciliation, one-attempt idempotency, fail-closed second refusal, and the
@@ -217,8 +275,7 @@ or merge. Activation requires separate approval for each of these stages:
 8. rerun destination, approval, CI, Speculoos, public-safety, secret, workflow
    identity, and exact-base checks before any automated merge.
 
-PR #95 remains open and fail-closed until the unresolved inline finding and all
-required exact-head evidence are reconciled. A valid digest-matched fallback
+A valid digest-matched fallback
 finding may authorize only the same bounded remediation path as a native
 finding. It never directly authorizes publication, approval, or merge.
 

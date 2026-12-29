@@ -50,33 +50,61 @@ def _regular_text(repo: Path, relative: str) -> str:
     return path.read_text(encoding="utf-8")
 
 
-def _top_level_scalar(text: str, key: str) -> str:
-    match = re.search(rf"(?m)^{re.escape(key)}:\s*([^#\n]*?)\s*$", text)
-    if not match:
+def _top_level_scalar(text: str, key: str, *, optional: bool = False) -> str | None:
+    """Read one identity field in the repository's single-line task format."""
+    pattern = re.compile(r"""^['"]?""" + re.escape(key) + r"""['"]?[ \t]*:""")
+    fields = [line for line in text.splitlines() if pattern.match(line)]
+    if not fields:
+        if optional:
+            return None
         raise ContractError(f"missing top-level field: {key}")
-    value = match.group(1).strip()
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+    if len(fields) != 1 or not fields[0].startswith(key + ":"):
+        raise ContractError(f"ambiguous top-level field: {key}")
+    value = fields[0].split(":", 1)[1].strip()
+    if value and value[0] in {"'", '"'}:
+        if len(value) < 2 or value[-1] != value[0]:
+            raise ContractError(f"invalid top-level field: {key}")
         value = value[1:-1]
-    if not value:
+    if not value or value.startswith("#"):
         raise ContractError(f"empty top-level field: {key}")
     return value
 
 
-def _nested_scalar(text: str, section: str, key: str) -> str:
-    section_match = re.search(
-        rf"(?ms)^{re.escape(section)}:\s*\n(?P<body>(?:^[ \t]+.*(?:\n|\Z))*)",
-        text,
-    )
-    if not section_match:
-        raise ContractError(f"missing section: {section}")
-    body = section_match.group("body")
-    match = re.search(rf"(?m)^  {re.escape(key)}:\s*([^#\n]*?)\s*$", body)
-    if not match:
-        raise ContractError(f"missing field: {section}.{key}")
-    value = match.group(1).strip().strip("'\"")
-    if not value:
-        raise ContractError(f"empty field: {section}.{key}")
-    return value
+def _task_delivery_mode(task: str) -> str | None:
+    """Accept a single, unambiguous block in the repository's task format."""
+    lines = task.splitlines()
+    starts = [i for i, line in enumerate(lines)
+              if re.match(r"""^['"]?delivery_policy['"]?[ \t]*:""", line)]
+    if len(starts) != 1 or lines[starts[0]].rstrip() != "delivery_policy:":
+        return None
+    fields: dict[str, str] = {}
+    for line in lines[starts[0] + 1:]:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if not line[0].isspace():
+            break
+        field = re.fullmatch(r"  (mode|reason): +(.*)", line)
+        if not field or field[1] in fields:
+            return None
+        value = field[2].strip()
+        if value.startswith(('"', "'")):
+            if len(value) < 2 or value[0] != value[-1]:
+                return None
+            value = value[1:-1].strip()
+        else:
+            value = value.split(" #", 1)[0].strip()
+            if value.startswith(("#", "|", ">", "{", "[", "&", "*", "!")):
+                return None
+        fields[field[1]] = value
+
+    mode = fields.get("mode")
+    if mode == "inherit_branch_policy":
+        return mode
+    if mode == "stop_after_review" and fields.get("reason", "").casefold() not in {
+        "", "null", "~", "true", "false",
+    }:
+        return mode
+    return None
 
 
 def _markdown_section(text: str, heading: str) -> list[str] | None:
@@ -151,6 +179,7 @@ def validate(args: argparse.Namespace) -> dict[str, Any]:
     repo = Path(args.repo).resolve()
     checks: list[dict[str, str]] = []
     blockers: list[str] = []
+    delivery_mode = None
 
     def record(name: str, ok: bool, detail: str) -> None:
         checks.append({"name": name, "status": "passed" if ok else "failed", "detail": detail})
@@ -171,16 +200,24 @@ def validate(args: argparse.Namespace) -> dict[str, Any]:
         manifest_task = _top_level_scalar(manifest, "current_task")
         task_relative = f".speculoos/tasks/{args.task}.yaml"
         task = _regular_text(repo, task_relative)
+        delivery_mode = _task_delivery_mode(task)
+        record("delivery_policy", delivery_mode is not None, delivery_mode or "missing or invalid policy")
         identity_ok = all(
             (
                 manifest_task == args.task,
                 _top_level_scalar(task, "id") == args.task,
                 _top_level_scalar(task, "branch") == args.expected_head_ref,
                 _top_level_scalar(task, "base_branch") == args.expected_base_ref,
-                _nested_scalar(task, "delivery_policy", "mode") == "inherit_branch_policy",
             )
         )
         record("task_identity", identity_ok, task_relative)
+
+        # Older packets omit these fields. When supplied, both must refer to
+        # the same task and base that the workflow independently checked out.
+        metadata_path = _top_level_scalar(manifest, "current_task_metadata", optional=True)
+        declared_base = _top_level_scalar(task, "base_sha", optional=True)
+        record("task_metadata_path", metadata_path in (None, task_relative), task_relative)
+        record("task_base_sha", declared_base in (None, base), "reviewed base revision")
 
         changed = _changed_files(repo, args.expected_base_ref)
         packet = _regular_text(repo, f"specs/{args.task}/pr-body.md")
@@ -220,13 +257,21 @@ def validate(args: argparse.Namespace) -> dict[str, Any]:
         added = _added_diff(repo, args.expected_base_ref)
         secret_hits = [name for name, pattern in SECRET_PATTERNS.items() if pattern.search(added)]
         record("private_data_scan", not secret_hits, ",".join(secret_hits) if secret_hits else "no red-list token patterns")
-    except (ContractError, json.JSONDecodeError, OSError, subprocess.CalledProcessError) as exc:
+    except (ContractError, json.JSONDecodeError, UnicodeError, OSError, subprocess.CalledProcessError) as exc:
         blockers.append(f"contract_error: {exc}")
         checks.append({"name": "contract_error", "status": "failed", "detail": str(exc)})
 
     return {
         "schema": "agent-toolkit-speculoos-pr-contract/v1",
         "status": "ok" if not blockers else "blocked",
+        # A valid publication packet is evidence only. No result of this
+        # validator, including inherited branch policy, is a merge permit.
+        "delivery_policy": {
+            "mode": delivery_mode,
+            "stop_after_review": delivery_mode != "inherit_branch_policy" or bool(blockers),
+        },
+        "merge_allowed": False,
+        "auto_merge_allowed": False,
         "repository": args.repo_slug,
         "task": args.task,
         "head_ref": args.expected_head_ref,

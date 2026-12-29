@@ -1,3 +1,4 @@
+import copy
 import importlib.util
 import io
 import json
@@ -22,14 +23,26 @@ COORDINATOR = MODULE.coordinator
 BASE_SHA = "1" * 40
 HEAD_SHA = "2" * 40
 RESULT_SHA = "3" * 40
+REPOSITORY = "fr-meyer/agent-toolkit"
 
 
 def pull_request(head_sha=HEAD_SHA, base_ref="dev"):
     return {
         "number": 94,
         "state": "open",
+        "draft": False,
+        "user": {
+            "id": 26621962,
+            "login": "fr-meyer",
+            "type": "User",
+            "node_id": "MDQ6VXNlcjI2NjIxOTYy",
+        },
         "created_at": datetime.now(timezone.utc).isoformat(),
-        "base": {"ref": base_ref, "sha": BASE_SHA},
+        "base": {
+            "ref": base_ref,
+            "sha": BASE_SHA,
+            "repo": {"full_name": "fr-meyer/agent-toolkit"},
+        },
         "head": {
             "ref": "chore/pullfrog-full-automation",
             "sha": head_sha,
@@ -128,11 +141,20 @@ def remediation_receipt(head_sha=HEAD_SHA, base_ref="dev"):
 
 
 def empty_ledger():
-    return MODULE.build_ledger("fr-meyer/agent-toolkit", 94, [], [], [])
+    return MODULE.build_ledger(REPOSITORY, 94, [], [], [])
+
+
+def exact_identity(source_head=HEAD_SHA):
+    return MODULE.review_contract.identity_from_pull_request(
+        REPOSITORY,
+        pull_request(source_head),
+    )
 
 
 def make_claim(source_head=HEAD_SHA, cycle=0, attempt=1, run_id="123"):
-    claim_key = f"fr-meyer/agent-toolkit:94:{source_head}:{cycle}"
+    claim_key = f"{REPOSITORY}:94:{source_head}:{cycle}"
+    identity = exact_identity(source_head)
+    identity_digest = MODULE.review_contract.identity_digest(identity)
     value = {
         "schema": MODULE.CLAIM_SCHEMA,
         "run_id": run_id,
@@ -141,15 +163,8 @@ def make_claim(source_head=HEAD_SHA, cycle=0, attempt=1, run_id="123"):
         "claim_key": claim_key,
         "cycle_number": cycle,
         "attempt_number": attempt,
-        "identity": {
-            "repository_slug": "fr-meyer/agent-toolkit",
-            "pr_number": 94,
-            "base_ref": "dev",
-            "base_sha": BASE_SHA,
-            "head_ref": "chore/pullfrog-full-automation",
-            "head_sha": source_head,
-            "head_repository_slug": "fr-meyer/agent-toolkit",
-        },
+        "identity": identity,
+        "identity_digest": identity_digest,
         "destination_policy": {
             "default_branch": "main",
             "protected_refs": ["dev", "main"],
@@ -175,6 +190,7 @@ def make_claim(source_head=HEAD_SHA, cycle=0, attempt=1, run_id="123"):
             "run_id": run_id,
             "run_attempt": 1,
             "attempt_number": attempt,
+            "identity_digest": identity_digest,
         }
     )
     return value
@@ -186,6 +202,7 @@ def action_result(claim):
             "schema": MODULE.ACTION_RESULT_SCHEMA,
             "status": "local_changes_ready",
             "source_head_sha": claim["identity"]["head_sha"],
+            "identity_digest": claim["identity_digest"],
             "review_id": claim["review_id"],
             "tests_passed": True,
         }
@@ -202,6 +219,7 @@ def make_candidate(claim):
         "cycle_number": claim["cycle_number"],
         "attempt_number": claim["attempt_number"],
         "source_head_sha": claim["identity"]["head_sha"],
+        "identity_digest": claim["identity_digest"],
         "patch_digest": "8" * 64,
         "patch_bytes": 10,
         "changed_paths": changed_paths,
@@ -219,6 +237,7 @@ def make_publish_plan(claim, candidate, result_head=RESULT_SHA):
         "head_ref": claim["identity"]["head_ref"],
         "source_head_sha": claim["identity"]["head_sha"],
         "result_head_sha": result_head,
+        "identity_digest": claim["identity_digest"],
         "candidate_digest": MODULE._digest(candidate),
         "patch_digest": candidate["patch_digest"],
         "changed_paths_digest": candidate["changed_paths_digest"],
@@ -276,6 +295,13 @@ class PullfrogCloudRemediationTests(unittest.TestCase):
         self.assertNotIn("PRIVATE COMMENT TEXT", rendered)
         self.assertIn("Do not call `push_branch`", rendered)
         self.assertIn(HEAD_SHA, rendered)
+        identity = claim["identity"]
+        self.assertIn(
+            f"trusted-author policy `{identity['trusted_author_policy_schema']}@"
+            f"{identity['trusted_author_policy_digest']}`",
+            rendered,
+        )
+        self.assertIn(f"identity digest `{claim['identity_digest']}`", rendered)
 
         payload = MODULE.build_pullfrog_payload(claim)
         self.assertTrue(payload["~pullfrog"])
@@ -296,6 +322,51 @@ class PullfrogCloudRemediationTests(unittest.TestCase):
         )
         self.assertIn("call `set_output` exactly once", payload["prompt"])
         self.assertNotIn("PRIVATE REVIEW TEXT", json.dumps(payload))
+
+    def test_prepare_claim_requires_trusted_mutation_authority(self):
+        receipt = remediation_receipt()
+        receipt["authority_decision"]["trusted_author"] = False
+        receipt["authority_decision"]["mutation_authorized"] = False
+        receipt["authority_decision"]["author_decision"]["authorized"] = False
+        receipt["policy_decision"]["trusted_author"] = False
+        receipt["policy_decision"]["mutation_authorized"] = False
+        receipt["policy_decision"]["remediation_allowed"] = False
+        with self.assertRaisesRegex(
+            MODULE.RemediationError,
+            "invalid_coordinator_mutation_authority",
+        ):
+            MODULE.prepare_claim(
+                receipt,
+                empty_ledger(),
+                run_id="123",
+                run_attempt=1,
+            )
+
+    def test_prepare_claim_rechecks_current_policy_digest(self):
+        receipt = remediation_receipt()
+        changed_policy = MODULE.trusted_author_policy.load_policy(REPOSITORY)
+        changed_policy["trusted_authors"].append(
+            {
+                "account_id": 999999999,
+                "login": "new-policy-user",
+                "type": "User",
+            }
+        )
+        with mock.patch.object(
+            MODULE.trusted_author_policy,
+            "load_policy",
+            return_value=changed_policy,
+        ):
+            with self.assertRaisesRegex(
+                MODULE.RemediationError,
+                "invalid_coordinator_mutation_authority",
+            ):
+                MODULE.prepare_claim(
+                    receipt,
+                    empty_ledger(),
+                    run_id="123",
+                    run_attempt=1,
+                )
 
     def test_prepare_claim_cli_emits_identity_for_clean_no_action(self):
         receipt = remediation_receipt()
@@ -472,6 +543,22 @@ class PullfrogCloudRemediationTests(unittest.TestCase):
             claim, "provider_failed", "provider_failed"
         )
         terminal["attempt_number"] = 2
+        with self.assertRaisesRegex(MODULE.RemediationError, "terminal_claim_mismatch"):
+            MODULE.build_ledger(
+                "fr-meyer/agent-toolkit", 94, [claim], [], [terminal]
+            )
+
+        candidate = make_candidate(claim)
+        candidate["identity_digest"] = "9" * 64
+        with self.assertRaisesRegex(MODULE.RemediationError, "candidate_claim_mismatch"):
+            MODULE.build_ledger(
+                "fr-meyer/agent-toolkit", 94, [claim], [candidate], []
+            )
+
+        terminal = MODULE.terminal_receipt(
+            claim, "provider_failed", "provider_failed"
+        )
+        terminal["identity_digest"] = "9" * 64
         with self.assertRaisesRegex(MODULE.RemediationError, "terminal_claim_mismatch"):
             MODULE.build_ledger(
                 "fr-meyer/agent-toolkit", 94, [claim], [], [terminal]
@@ -685,6 +772,153 @@ class PullfrogCloudRemediationTests(unittest.TestCase):
         try:
             with self.assertRaisesRegex(
                 MODULE.RemediationError, "expired_remediation_artifact"
+            ):
+                MODULE.load_hosted_ledger(
+                    api_url="https://api.github.com",
+                    token="test",
+                    repository_slug="fr-meyer/agent-toolkit",
+                    pr_number=94,
+                )
+        finally:
+            MODULE.GitHubArtifactClient = original
+
+    def test_transient_inventory_count_race_recovers_without_filtering_history(self):
+        def page(total, ids):
+            return {
+                "total_count": total,
+                "artifacts": [
+                    {"id": item, "name": f"unrelated-{item}"} for item in ids
+                ],
+            }
+
+        responses = [
+            page(101, range(1, 101)),
+            page(102, (101, 102)),
+            page(102, range(1, 101)),
+            page(102, (101, 102)),
+            page(102, range(1, 101)),
+            page(102, (101, 102)),
+        ]
+
+        class Client:
+            def get(self, path):
+                self.assert_path(path)
+                return responses.pop(0)
+
+            def assert_path(self, path):
+                if "/actions/artifacts?" not in path:
+                    raise AssertionError(path)
+
+        artifacts = MODULE._consistent_artifact_inventory(Client(), "/repos/owner/repo")
+        self.assertEqual(len(artifacts), 102)
+        self.assertEqual({item["id"] for item in artifacts}, set(range(1, 103)))
+        self.assertEqual(responses, [])
+
+    def test_inventory_page_shift_and_same_count_replacement_retry(self):
+        def artifact(item, name=None):
+            return {"id": item, "name": name or f"unrelated-{item}"}
+
+        for responses, expected in [
+            (
+                [
+                    {"total_count": 101, "artifacts": [artifact(i) for i in range(1, 101)]},
+                    {"total_count": 101, "artifacts": [artifact(100)]},
+                    {"total_count": 101, "artifacts": [artifact(i) for i in range(1, 101)]},
+                    {"total_count": 101, "artifacts": [artifact(101)]},
+                    {"total_count": 101, "artifacts": [artifact(i) for i in range(1, 101)]},
+                    {"total_count": 101, "artifacts": [artifact(101)]},
+                ],
+                101,
+            ),
+            (
+                [
+                    {"total_count": 1, "artifacts": [artifact(1)]},
+                    {"total_count": 1, "artifacts": [artifact(1, "changed-metadata")]},
+                    {"total_count": 1, "artifacts": [artifact(1, "changed-metadata")]},
+                    {"total_count": 1, "artifacts": [artifact(1, "changed-metadata")]},
+                ],
+                1,
+            ),
+        ]:
+            with self.subTest(expected=expected, pages=len(responses)):
+                class Client:
+                    def get(self, path):
+                        return responses.pop(0)
+
+                artifacts = MODULE._consistent_artifact_inventory(
+                    Client(), "/repos/owner/repo"
+                )
+                self.assertEqual(len(artifacts), expected)
+                self.assertEqual(responses, [])
+
+    def test_persistent_inventory_churn_fails_closed_after_bounded_reads(self):
+        class Client:
+            def __init__(self):
+                self.calls = 0
+
+            def get(self, path):
+                self.calls += 1
+                return {
+                    "total_count": 1,
+                    "artifacts": [{"id": self.calls, "name": "unrelated"}],
+                }
+
+        client = Client()
+        with self.assertRaisesRegex(MODULE.RemediationError, "artifact_inventory_changed"):
+            MODULE._consistent_artifact_inventory(client, "/repos/owner/repo")
+        self.assertEqual(client.calls, 2 * MODULE.MAX_INVENTORY_ATTEMPTS)
+
+    def test_inventory_retry_keeps_all_claims_for_conflict_detection(self):
+        first_claim = make_claim()
+        conflicting_claim = copy.deepcopy(first_claim)
+        conflicting_claim["review_id"] += 1
+        filler = [{"id": i, "name": f"unrelated-{i}"} for i in range(1, 101)]
+        claims = [
+            {
+                "id": i,
+                "name": "pullfrog-remediation-claim-pr-94-123-a1",
+                "expired": False,
+                "workflow_run": {"id": 123},
+            }
+            for i in (101, 102)
+        ]
+        added = {"id": 103, "name": "unrelated-103"}
+        original = MODULE.GitHubArtifactClient
+
+        class Client:
+            def __init__(self, api_url, token, repository_slug):
+                self.repository_slug = repository_slug
+                self.page_calls = 0
+
+            def get(self, path):
+                if "/actions/artifacts?" in path:
+                    self.page_calls += 1
+                    if self.page_calls == 1:
+                        return {"total_count": 102, "artifacts": filler}
+                    if self.page_calls % 2 == 1:
+                        return {"total_count": 103, "artifacts": filler}
+                    return {"total_count": 103, "artifacts": claims + [added]}
+                if path.endswith("/actions/runs/123"):
+                    return {
+                        "id": 123,
+                        "path": MODULE.WORKFLOW_PATH,
+                        "status": "completed",
+                        "conclusion": "failure",
+                    }
+                if path.endswith("/pulls/94"):
+                    return pull_request()
+                raise AssertionError(path)
+
+            def get_bytes(self, path, maximum=MODULE.MAX_ARTIFACT_BYTES):
+                artifact_id = int(path.rsplit("/", 2)[-2])
+                return artifact_zip(
+                    "claim.json", first_claim if artifact_id == 101 else conflicting_claim
+                )
+
+        MODULE.GitHubArtifactClient = Client
+        try:
+            with self.assertRaisesRegex(
+                MODULE.RemediationError, "conflicting_claim_artifacts"
             ):
                 MODULE.load_hosted_ledger(
                     api_url="https://api.github.com",
@@ -974,7 +1208,7 @@ class PullfrogCloudRemediationTests(unittest.TestCase):
                 "scripts/example.py",
             )
 
-    def test_non_dev_base_policy_reaches_claim_validator_and_publisher(self):
+    def test_non_review_target_base_cannot_reach_claim_or_publisher(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             subprocess.run(["git", "init", "-q"], cwd=root, check=True)
@@ -995,48 +1229,10 @@ class PullfrogCloudRemediationTests(unittest.TestCase):
             decision, claim = MODULE.prepare_claim(
                 receipt, empty_ledger(), run_id="123", run_attempt=1
             )
-            self.assertEqual(decision["status"], "ready")
-            self.assertIsNotNone(claim)
-            assert claim is not None
-            self.assertEqual(
-                claim["destination_policy"],
-                {
-                    "default_branch": "main",
-                    "protected_refs": ["dev", "main", "staging"],
-                },
-            )
-
-            source_file.write_text("value = 2\n", encoding="utf-8")
-            raw_patch = subprocess.check_output(
-                [
-                    "git",
-                    "diff",
-                    "--binary",
-                    "--full-index",
-                    "--no-renames",
-                    source,
-                    "--",
-                ],
-                cwd=root,
-            )
-            subprocess.run(["git", "reset", "--hard", source], cwd=root, check=True)
-            candidate, sealed_patch = MODULE.prepare_candidate_from_patch(
-                claim=claim,
-                workspace=root,
-                action_outcome="success",
-                action_result_raw=action_result(claim),
-                raw_patch=raw_patch,
-                observed_identity=dict(claim["identity"]),
-            )
-            subprocess.run(["git", "reset", "--hard", source], cwd=root, check=True)
-            plan = MODULE.apply_candidate(
-                claim=claim,
-                candidate=candidate,
-                patch=sealed_patch,
-                workspace=root,
-            )
-            self.assertEqual(plan["source_head_sha"], source)
-            self.assertEqual(plan["destination_guard"]["status"], "allowed")
+            self.assertEqual(decision["status"], "no_action")
+            self.assertFalse(receipt["policy_decision"]["review_eligible"])
+            self.assertFalse(receipt["policy_decision"]["mutation_authorized"])
+            self.assertIsNone(claim)
 
     def test_raw_provider_patch_cannot_touch_forbidden_paths(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -1165,6 +1361,7 @@ class PullfrogCloudRemediationTests(unittest.TestCase):
                 "cycle_number": claim["cycle_number"],
                 "attempt_number": claim["attempt_number"],
                 "source_head_sha": source,
+                "identity_digest": claim["identity_digest"],
                 "patch_digest": MODULE._bytes_digest(patch),
                 "patch_bytes": len(patch),
                 "changed_paths": changed_paths,

@@ -41,6 +41,7 @@ For exact source-to-target bindings, also consult:
 | Pullfrog review entrypoint | Starter | `templates/starter-workflows/pullfrog.yml` | `.github/workflows/pullfrog.yml` | Bounded, non-pushing Pullfrog entrypoint retained while unattended remediation stays approval-gated |
 | Pullfrog cloud coordinator (dry run) | Starter | `templates/starter-workflows/pullfrog-cloud-coordinator-dry-run.yml` | `.github/workflows/pullfrog-cloud-coordinator-dry-run.yml` | Provider-free exact-head state-machine evaluator with read-only GitHub collection and sanitized receipts |
 | Speculoos PR gate | Starter | `templates/starter-workflows/speculoos.yml` | `.github/workflows/speculoos.yml` | Read-only exact-head Speculoos policy and publication-contract evidence for non-stable PRs |
+| Speculoos Trusted Canary | Starter | `templates/starter-workflows/speculoos-trusted-canary.yml` | `.github/workflows/speculoos-trusted-canary.yml` | Signed shadow evidence for same-repository test branches targeting `dev`. See [the validation procedure](speculoos-per-pr-staging.md). |
 
 ## Asset details
 
@@ -168,7 +169,20 @@ Use this as the shared engine for distributing starter-workflow updates from thi
 - may create updater branches in consumer repos
 - may open reviewable PRs in consumer repos
 - may post or update a managed divergence-review comment on the opened PR
-- uploads the updater summary artifact and local consumer clone workspace
+- uploads only the JSON summary. Consumer checkouts and Git configuration stay on the runner.
+
+### Checkout and consumer access
+
+Toolkit checkout uses `github.token` with full history, read permissions and
+credential persistence disabled. Only the updater step receives the optional
+elevated credential, falling back to the built-in token. Git uses the runner's
+GitHub CLI credential helper for consumer operations. The helper is scoped to
+the process and clone URLs contain no credentials.
+
+The updater filters bindings before cloning. An empty registry yields an empty
+summary. A dry run can still read consumer repositories. Use the [isolated
+fixture](cross-repo-workflow-updater-contract.md#isolated-consumer-check) for
+validation without consumer access.
 
 ### Notes
 - This reusable engine is intentionally separate from the trigger wrapper so the repo-local workflow layout stays aligned with the source-library model.
@@ -281,6 +295,7 @@ Use this as the repo-local validation entrypoint when the repository-similarity-
   - source in `templates/repo-workflow-materialization-manifest.json`
 - **Purpose:**
   - run the focused provider-free contract tests
+  - check the real updater against `scripts/github/tests/fixtures/cross_repo_workflow_updater/consumer.json` and its `expectedPreview` in local Git repositories
   - evaluate deterministic positive and fail-closed fixtures
   - prove exact-head evidence, actor separation, claim idempotency, bounded cycles, required checks, and human-only merge readiness
 
@@ -312,7 +327,7 @@ Use this as the repo-local validation entrypoint when the repository-similarity-
 
 ### Notes
 - The entrypoint is intentionally thin.
-- Its ordered base filter includes nested branch names, then excludes `main` and `master`, so every base eligible for repository-owned auto-merge can produce the required CI evidence while stable-branch PRs stay outside automatic merge authority.
+- The ordered filter covers nested feature bases and excludes `main` and `master`. Stable promotions use the checks from the reviewed development revision.
 - Its path filter keeps unrelated repository changes from creating a dogfood run.
 
 ---
@@ -341,7 +356,7 @@ Use this as the repo-local validation entrypoint when the repository-similarity-
 
 ### Notes
 - The target architecture uses Pullfrog as the sole AI reviewer and intended fixer. The committed entrypoint still disables pushes, so this change does not activate remediation.
-- Mergeguez retains the separately approved publication/manual-merge broker role and is not a reviewer in the target architecture. Pullfrog-native auto-merge stays disabled; the remediation workflow's separate exact-head gate may auto-merge eligible feature PRs into any valid base except `main` or `master`, while those stable branches remain human-authorized.
+- Mergeguez retains the separately approved publication and manual merge role. Pullfrog-native auto-merge stays disabled.
 - Repository-side configuration and model access are separate, approval-gated surfaces and are not stored in this public workflow.
 - This standalone entrypoint does not call a reusable workflow, so it needs no reusable-workflow ref diffusion.
 - See `docs/pullfrog-review-only-pilot.md` for historical pilot evidence and `docs/pullfrog-cloud-coordinator.md` for the current automation architecture.
@@ -392,7 +407,7 @@ Use this as the repo-local validation entrypoint when the repository-similarity-
 ### Security boundary
 - inert unless `PULLFROG_REVIEW_FALLBACK_ENABLED` is exactly `true` or a manual dispatch authorizes one exact check/PR/head/base identity
 - evaluator has read-only Actions, checks, contents, and PR access
-- provider job has Pullfrog OIDC plus read-only job permissions; the sealed controller mints one short-lived Pullfrog App lease scoped exactly to `contents: read` plus `pull_requests: write`, forces it through the action's external `GH_TOKEN` route, and revokes it after result capture, preventing the action from minting its normal content/issue/check/action-write MCP token
+- The provider receives read-only GitHub access. The isolated preflight carries its trusted review contract, author policy module and policy JSON. A separate publisher validates each `pullfrog-review-draft.v2` finding and preserves its `LEFT` or `RIGHT` anchor.
 - provider execution is allowed only on `github.run_attempt == 1` and the trusted preflight repeats that check; failed-job reruns skip Astra while retaining the ability to rerun trusted finalization against the first attempt's bounded artifact
 - fresh default-branch finalizer has read access plus check-write and workflow-dispatch authority but no provider identity, content-write, approval, publication, or merge credential; after publishing it revalidates the live PR, gate, contract digest/status, and conclusion before one exact-PR/head controller handoff
 - exactly one failed `Run review-only agent` step and exactly one literal matching failure annotation are required; extra failed steps, annotations, or wording variation fail closed
@@ -425,7 +440,7 @@ Use this as the repo-local validation entrypoint when the repository-similarity-
 - validator job: read-only permissions, a fresh trusted controller checkout, and a fresh exact-source checkout; it alone converts the untrusted provider bundle into a canonical digest-bound candidate
 - publisher job: one separately provisioned `PULLFROG_REMEDIATION_PUBLISH_TOKEN`, no provider identity token, and one normal fast-forward push to the exact same-repository PR head; unlike `github.token`, this push emits the PR synchronize event that schedules fresh Pullfrog, CI, and Speculoos evidence
 - gate publisher: built-in token limited to read access plus `checks: write` and `actions: write`; it reconstructs the current exact-head contract and validates the live gate before dispatching the controller with only the exact PR number and expected head SHA, while invalid, in-progress, stale, drifted, or digest-mismatched gates remain non-deliverable
-- auto-merge job: built-in token limited to `actions: write`, `checks: read`, `contents: write`, and `pull-requests: write`, no provider identity or publisher secret, and one normal fast-forward Git receive-pack update of a two-parent merge commit only after refreshing clean app-bound evidence and live base identity; the update command carries the exact reviewed base SHA as its old OID, so the server rejects concurrent base advancement in the same ref-update transaction and concurrent retargeting cannot redirect the literal ref update; only merges into `dev` replay path-matched `dev` push automation that built-in-token events suppress
+- The legacy single-ref merge controller and its push transport are disabled. The remediation workflow has no merge job or contents-write grant. The standalone atomic protocol is limited to `dev` and requires independently qualified custody of both refs. Stable promotion requires a separate owner-authorized PR.
 - the durable claim artifact contains only `claim.json`, while the sealed dispatch is a separate transient artifact; claim, candidate, publish plan, patch, changed paths, source/result heads, and pushed terminal evidence are schema-validated and mutually digest-bound
 - forks, protected/default/base refs, stale or reused heads, workflow/governance paths, malformed history, repeated findings, unchanged output, and no-progress states fail closed
 - no force-push, approval, Pullfrog-native auto-merge, merge into `main` or `master`, release, deployment, settings change, branch deletion, or elevated token
@@ -466,6 +481,26 @@ Use this as the repo-local validation entrypoint when the repository-similarity-
 - The local official Speculoos CLI remains the authoring-time validator and publication-packet checker. The hosted job uses the narrower repository-bound contract so the public repository does not need credentials for the private Speculoos source repository.
 - The repository records `dev` explicitly while the independent custom merge controller remains authoritative for the broader any-valid-base-except-`main`/`master` policy.
 
+## 14. Standalone explicit-request admission diagnostic
+
+- **Type:** starter workflow
+- **Canonical source:** `templates/starter-workflows/pullfrog-standalone-admission.yml`
+- **Live/runtime copy:** `.github/workflows/pullfrog-standalone-admission.yml`
+- **Governed by:** repo-workflow materialization manifest
+- **Purpose:** authenticate an exact comment/manual request independently of Speculoos and report the admission result.
+- **Retention** is one day for a successful redacted v2 summary. Failed runs skip upload. The private journal, task and initiator stay out of the artifact.
+- **Security boundary:** disabled by default; immutable trusted controller SHA; read-only token; no PR-source checkout, provider, worker, publisher or merge job; no persisted checkout credentials.
+- **Not qualification:** local CAS and artifact upload do not establish hosted durable claim persistence, coding/Decision runtime isolation, billing hard-stop, authentic live review collection or publisher readiness.
+- See `docs/standalone-pr-automation.md` for acceptance gates and rollback boundaries.
+
+## 15. Standalone contract CI
+
+The starter `templates/starter-workflows/pullfrog-standalone-ci.yml` renders to
+`.github/workflows/pullfrog-standalone-ci.yml`. The read-only Linux job tests
+the exact PR head with Python fixtures and the Node relay's isolated SDK.
+The local test clients provide no provider, publisher or merge authority.
+It calls no reusable workflow and needs no ref diffusion.
+
 ## Live runtime copies in this repo
 
 These files exist under `.github/workflows/` and should not be treated as the primary authoring location:
@@ -481,6 +516,8 @@ These files exist under `.github/workflows/` and should not be treated as the pr
 - `.github/workflows/pullfrog-cloud-coordinator-dry-run.yml`
 - `.github/workflows/pullfrog-review-fallback.yml`
 - `.github/workflows/pullfrog-cloud-remediation-loop.yml`
+- `.github/workflows/pullfrog-standalone-admission.yml`
+- `.github/workflows/pullfrog-standalone-ci.yml`
 - `.github/workflows/speculoos.yml`
 
 Their canonical sources are:
@@ -496,6 +533,8 @@ Their canonical sources are:
 - `templates/starter-workflows/pullfrog-cloud-coordinator-dry-run.yml`
 - `templates/starter-workflows/pullfrog-review-fallback.yml`
 - `templates/starter-workflows/pullfrog-cloud-remediation-loop.yml`
+- `templates/starter-workflows/pullfrog-standalone-admission.yml`
+- `templates/starter-workflows/pullfrog-standalone-ci.yml`
 - `templates/starter-workflows/speculoos.yml`
 
 ## Maintenance rule for this catalog
