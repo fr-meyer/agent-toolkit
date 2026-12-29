@@ -1632,6 +1632,10 @@ def main() -> int:
                 run_id=args.run_id,
                 run_attempt=args.run_attempt,
             )
+            # A dry evaluation is still useful when publication is unavailable.
+            # Do not persist a claim, consume an attempt or call a provider.
+            if claim is not None and os.environ.get("PUBLISHER_CONFIGURED") != "true":
+                raise RemediationError("publisher_unconfigured")
         except (RemediationError, coordinator.CoordinatorError) as exc:
             decision = {
                 "schema": CLAIM_DECISION_SCHEMA,

@@ -140,6 +140,14 @@ A stopped receipt is uploaded first, then the workflow exits nonzero so failure 
 
 ## Activation boundary
 
+A separate job with no checkout or token permissions checks whether the
+publication secret is configured. It passes only a boolean to the claim step.
+If the value is absent or differs from `true`, a ready claim stops with
+`publisher_unconfigured` before persistence and provider dispatch. Clean
+evaluations still report their decision. Presence alone cannot establish a
+valid grant, scope, branch eligibility or remaining lifetime. Check those
+independently before the pilot.
+
 Dry-run publication and the local write-capable implementation do not authorize remediation. Before the write-capable workflow is published to an active serving ref or manually dispatched, a separate exact-SHA approval and hosted acceptance must prove:
 
 1. exact-head event, review, CI, Speculoos, and destination binding;

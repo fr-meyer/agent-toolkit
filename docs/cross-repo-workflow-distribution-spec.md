@@ -87,10 +87,11 @@ Proposed V1 shape:
 {
   "schemaVersion": "1.0.0",
   "sharedRepository": "fr-meyer/agent-toolkit",
-  "sourceBranch": "main",
+  "sourceBranch": "dev",
   "consumers": [
     {
       "repo": "owner/example-repo",
+      "baseBranch": "dev",
       "updateMode": "pull_request",
       "managedBindings": [
         {
@@ -110,8 +111,8 @@ Proposed V1 shape:
 
 - `starterTemplate` must point to a canonical source file under `templates/starter-workflows/`.
 - `targetPath` must point to a workflow file under `.github/workflows/` in the consumer repo.
-- `baseBranch` is optional. When omitted, the updater should resolve and target the consumer repository's current default branch.
-- V1 only supports `divergencePolicy: "exact"`.
+- Each registration must explicitly set `baseBranch` to `dev`.
+- `divergencePolicy: "exact"` permits managed updates. The separate `review-only` policy permits a manually requested comparison report. A repository must use one policy across its bindings.
 - If a consumer needs durable local customization for a workflow, that file should not be registered as exact-managed until the variation is modeled upstream or split into a different starter template.
 - Disabled bindings remain in the manifest for traceability but are skipped.
 
@@ -127,7 +128,7 @@ That means:
 ## 10. Trigger rules
 
 The shared-repo updater workflow should run on:
-- push to `main` when any of these change:
+- push to `dev` when any of these change:
   - `templates/starter-workflows/**`
   - `templates/cross-repo-workflow-distribution-manifest.json`
   - scripts implementing cross-repo distribution
@@ -136,7 +137,7 @@ The shared-repo updater workflow should run on:
   - specific starter template
   - specific source commit
 
-When a consumer entry omits `baseBranch`, the updater should resolve the repository default branch at runtime, for example from the repository metadata or remote HEAD.
+Review-only entries stay dormant on push. A manual comparison requires explicit consumer and starter filters.
 
 V1 should not trigger cross-repo PR creation from docs-only changes.
 
@@ -156,7 +157,7 @@ V1 batching rule:
 
 ## 12. Rendering rule
 
-For each impacted binding:
+For each impacted exact-managed binding:
 - read the canonical starter template from the shared repo at the current source commit
 - write that content to the consumer repo `targetPath`
 - preserve only repository-level Git metadata outside the file itself
@@ -174,7 +175,7 @@ If consumer-specific customization is needed, model it through:
 
 ## 13. Divergence policy
 
-V1 divergence policy is **exact-managed only**.
+Only **exact-managed** bindings allow workflow changes. Review-only bindings can generate a separate report as described in the [updater contract](cross-repo-workflow-updater-contract.md).
 
 Meaning:
 - if the consumer target file differs from the current starter template, the updater should check whether it still matches a historical revision of that same starter template
@@ -334,7 +335,7 @@ The updater run summary should report per consumer:
 - canonical distribution unit = starter template
 - consumer target update mode = PR only
 - file update strategy = exact replacement
-- divergence policy = exact-managed only, skip on drift
+- workflow replacement requires exact management and skips customized files
 - rollback policy = revert the PR
 - consumer-specific values belong in vars, secrets, and inputs, not hand-edited managed files
 
