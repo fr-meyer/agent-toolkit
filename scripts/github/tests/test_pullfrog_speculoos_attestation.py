@@ -1,6 +1,7 @@
 """Offline trusted-run/artifact/head-check binding tests; no GitHub writes."""
 import copy
 import datetime
+from fnmatch import fnmatchcase
 import hashlib
 import importlib.util
 import io
@@ -40,7 +41,7 @@ class BindingTest(unittest.TestCase):
         self.signed_source.start()
         self.addCleanup(self.signed_source.stop)
         self.report = {"schema": "agent-toolkit-speculoos-pr-contract/v1", "status": "ok",
-                       "repository": A.REPO, "task": "public-canary", "task_source": "per-pr",
+                       "repository": A.REPO, "task": "speculoos-shadow-public-canary", "task_source": "per-pr",
                        "head_ref": HEAD_REF, "head_sha": HEAD,
                        "base_ref": "dev", "base_sha": BASE,
                        "checks": [{"name": name, "status": "passed"} for name in sorted(A.REQUIRED_CHECKS)],
@@ -166,6 +167,14 @@ class BindingTest(unittest.TestCase):
                           pr_number=106, head_ref=ref, head_sha=HEAD, base_ref="dev",
                           base_sha=BASE, source_sha=SOURCE_SHA, run_id=111, run_attempt=1)
 
+    def test_signed_binding_requires_a_shadow_task_even_on_a_shadow_branch(self):
+        for task in ("caption-entity-20261229", "speculoos-shadow-", "speculoos-shadow-a/b",
+                     "speculoos-shadow-" + "x" * 112):
+            with self.subTest(task=task), self.assertRaisesRegex(A.EvidenceError, "invalid_run_binding_identity"):
+                A.produce(A._canonical(dict(self.report, task=task)), repository_id=42,
+                          pr_number=106, head_ref=HEAD_REF, head_sha=HEAD, base_ref="dev",
+                          base_sha=BASE, source_sha=SOURCE_SHA, run_id=111, run_attempt=1)
+
     def test_stale_or_wrong_live_pr_fails(self):
         for section, field, value in (("head", "sha", "d" * 40), ("base", "sha", "d" * 40),
                                       ("head", "ref", "test/other"), ("head", "repo", {"id": 99})):
@@ -258,6 +267,37 @@ class BindingTest(unittest.TestCase):
         artifact = dict(self.artifact, digest="sha256:" + hashlib.sha256(raw).hexdigest())
         with self.assertRaisesRegex(A.EvidenceError, "artifact_members_invalid"):
             self.verify(raw=raw, artifact=artifact)
+
+    def test_event_filter_selects_shadow_packets_and_excludes_ordinary_repairs(self):
+        workflow = (SOURCE.parents[2] / A.WORKFLOW_PATH).read_text()
+        event = workflow.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+        self.assertEqual(event.split(), [
+            "pull_request_target:", "branches:", "-", "dev",
+            "paths:", "-", "'specs/speculoos-shadow-*/task.yaml'",
+            "types:", "-", "opened", "-", "synchronize", "-", "reopened",
+        ])
+        pattern = event.split("paths:", 1)[1].split("'")[1].split("/")
+
+        def routed(paths):
+            # The single star in this filter cannot span path components.
+            return any(len(parts) == len(pattern) and all(fnmatchcase(s, p) for s, p in zip(parts, pattern))
+                       for parts in (path.split("/") for path in paths))
+
+        shadow = "specs/speculoos-shadow-canary-20261106/"
+        packet = ["docs/speculoos-shadow-canary-20261106.md", shadow + "commit-message.txt",
+                  shadow + "pr-body.md", shadow + "task.yaml"]
+        self.assertTrue(routed(packet))  # PR #108
+        self.assertFalse(routed(packet[:-1]))
+        self.assertTrue(routed(["specs/speculoos-shadow-another/task.yaml"]))
+        for task in ("caption-entity-20261229", "caption-short-times-20261229"):
+            repair = ["skills/youtube-transcript-archive/scripts/archive_youtube_transcript.py",
+                      "skills/youtube-transcript-archive/tests/test_archive_youtube_transcript.py"]
+            repair.extend(f"specs/{task}/{name}" for name in ("task.yaml", "pr-body.md", "commit-message.txt"))
+            self.assertFalse(routed(repair))
+        for other in (shadow + "nested/task.yaml", shadow + "task.yml", "extra/" + shadow + "task.yaml",
+                      ".speculoos/manifest.yaml", A.WORKFLOW_PATH):
+            with self.subTest(path=other):
+                self.assertFalse(routed([other]))
 
     def test_workflow_contains_only_trusted_producer(self):
         path = SOURCE.parents[2] / "templates/starter-workflows/speculoos-trusted-canary.yml"

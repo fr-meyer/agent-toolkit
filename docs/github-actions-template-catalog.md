@@ -42,7 +42,7 @@ For exact source-to-target bindings, also consult:
 | Pullfrog review entrypoint | Starter | `templates/starter-workflows/pullfrog.yml` | `.github/workflows/pullfrog.yml` | Bounded, non-pushing Pullfrog entrypoint retained while unattended remediation stays approval-gated |
 | Pullfrog cloud coordinator (dry run) | Starter | `templates/starter-workflows/pullfrog-cloud-coordinator-dry-run.yml` | `.github/workflows/pullfrog-cloud-coordinator-dry-run.yml` | Provider-free exact-head state-machine evaluator with read-only GitHub collection and sanitized receipts |
 | Speculoos PR gate | Starter | `templates/starter-workflows/speculoos.yml` | `.github/workflows/speculoos.yml` | Read-only exact-head Speculoos policy and publication-contract evidence for non-stable PRs |
-| Speculoos Trusted Canary | Starter | `templates/starter-workflows/speculoos-trusted-canary.yml` | `.github/workflows/speculoos-trusted-canary.yml` | Signed shadow evidence for same-repository test branches targeting `dev`. See [the validation procedure](speculoos-per-pr-staging.md). |
+| Speculoos Trusted Canary | Starter | `templates/starter-workflows/speculoos-trusted-canary.yml` | `.github/workflows/speculoos-trusted-canary.yml` | Signed shadow evidence for same-repository shadow branches targeting `dev` with a changed `specs/speculoos-shadow-*/task.yaml`. See [the validation procedure](speculoos-per-pr-staging.md). |
 
 ## Asset details
 
@@ -414,7 +414,7 @@ uses no reusable workflow refs.
 - **Purpose:**
   - recognize only the two literal apostrophe variants of the recorded Sol cybersecurity-policy refusal
   - authorize at most one `openai/gpt-astra` / `xhigh` Pullfrog review for an unchanged exact PR head and base
-  - emit the composite exact-head `pullfrog-review-gate` without treating a failed raw primary check as clean
+  - recheck native deliveries before publishing `pullfrog-review-gate` and skip closed or superseded revisions without a new check
   - keep review evidence separate from remediation, publication, approval, merge, settings, and required-check authority
 
 ### Security boundary

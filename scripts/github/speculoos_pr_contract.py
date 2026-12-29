@@ -181,18 +181,18 @@ PILOT_TASK = "caption-short-times-20261229"
 PILOT_BRANCH = "fix/" + PILOT_TASK
 REGISTRATION = ".speculoos/registered-caption.json"
 CLOUD_PREFIX = "fix/caption-entity-"
-CLOUD_SETUP = "cloud-caption-registration"
+CLOUD_SETUPS = {"cloud-caption-registration", "cloud-review-event-scope"}
 CLOUD_REGISTRATION = ".speculoos/registered-cloud-caption.json"
 
 
 def _registered_packet(repo: Path, args: argparse.Namespace, base: str) -> str:
     cloud = args.expected_head_ref.startswith(CLOUD_PREFIX)
-    setup = CLOUD_SETUP if cloud else "registered-caption-pilot"
+    setups = CLOUD_SETUPS if cloud else {"registered-caption-pilot"}
     registry = CLOUD_REGISTRATION if cloud else REGISTRATION
     if (args.repo_slug != "fr-meyer/agent-toolkit"
             or getattr(args, "expected_head_repo", None) != args.repo_slug
             or args.expected_base_ref != "dev" or base != args.expected_base_sha
-            or args.task != setup):
+            or args.task not in setups):
         raise ContractError("unapproved caption pilot identity")
     if cloud and (getattr(args, "expected_author_id", None) != "26621962"
                   or not re.fullmatch(r"[0-9]{8}", args.expected_head_ref.removeprefix(CLOUD_PREFIX))):

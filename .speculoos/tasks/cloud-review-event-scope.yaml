@@ -1,0 +1,52 @@
+id: cloud-review-event-scope
+title: "Scope signed shadow runs to their packets and skip obsolete native review deliveries"
+status: preparing_publication
+owner: fr-meyer
+branch: fix/cloud-review-event-scope
+base_branch: dev
+base_sha: f24bdb3d9af2571b910250ff686f1c4fafbb7ea4
+github:
+  issue: null
+  pull_request: null
+  url: null
+scope:
+  - ".github/workflows/speculoos-trusted-canary.yml"
+  - ".speculoos/manifest.yaml"
+  - ".speculoos/registered-cloud-caption.json"
+  - ".speculoos/tasks/cloud-review-event-scope.yaml"
+  - "docs/github-actions-template-catalog.md"
+  - "docs/pullfrog-review-model-fallback.md"
+  - "docs/speculoos-per-pr-staging.md"
+  - "scripts/github/pullfrog_review_fallback.py"
+  - "scripts/github/pullfrog_speculoos_attestation.py"
+  - "scripts/github/speculoos_pr_contract.py"
+  - "scripts/github/tests/test_pullfrog_review_fallback.py"
+  - "scripts/github/tests/test_pullfrog_speculoos_attestation.py"
+  - "scripts/github/tests/test_pullfrog_speculoos_publisher.py"
+  - "scripts/github/tests/test_speculoos_pr_contract_per_pr.py"
+  - "scripts/github/tests/test_speculoos_registered_caption.py"
+  - "specs/cloud-review-event-scope/commit-message.txt"
+  - "specs/cloud-review-event-scope/pr-body.md"
+  - "templates/starter-workflows/speculoos-trusted-canary.yml"
+non_goals:
+  - "Preserve the owner-only event policy, signer identity, protected destinations and approval requirements."
+  - "No automatic merge, provider activation, permission changes or production deployment."
+acceptance:
+  - "Skip delayed native deliveries for closed or superseded reviews without changing the check or dispatching follow-up work."
+  - "Keep current review failures blocking and require a matching signed shadow packet for the canary."
+  - "Validate a fresh registration against its introducing merge and retain the review hold."
+  - "Compare all live workflows with their templates and run the Pullfrog and Speculoos suites."
+delivery_policy:
+  mode: stop_after_review
+  reason: Independent verification is required before owner-authorized integration.
+publication_boundary:
+  statement: Changes target dev and reach main only through the separate stable PR.
+documentation_impact:
+  status: documented
+  rationale: "docs/speculoos-per-pr-staging.md describes shadow task paths and the next owner registration. docs/github-actions-template-catalog.md and docs/pullfrog-review-model-fallback.md describe event routing and the final identity check."
+validation:
+  - "python3 -B -m unittest discover -s scripts/github/tests -p 'test_pullfrog*.py'"
+  - "python3 -IB -m unittest discover -s scripts/github/tests -p 'test_speculoos*.py'"
+  - "git diff --check origin/dev...HEAD"
+private_data_scan: required
+publish_authority: Owner authorized qualification, review and verified integration.

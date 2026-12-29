@@ -1739,6 +1739,18 @@ def reconcile_rereview_threads(
     }
 
 
+def _skipped_native_gate(head_sha: str) -> dict[str, Any]:
+    return {
+        "schema": review_contract.GATE_SCHEMA,
+        "operation": "skipped",
+        "check_run_id": None,
+        "status": "skipped",
+        "conclusion": "",
+        "head_sha": head_sha,
+        "external_id": "",
+    }
+
+
 def _publish_gate_check(
     client: GitHubClient,
     *,
@@ -1749,6 +1761,7 @@ def _publish_gate_check(
     summary: str,
     check_status: str,
     conclusion: str,
+    native_identity: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     prefix = f"/repos/{client.repository_slug}"
     payload: dict[str, Any] = {
@@ -1767,6 +1780,24 @@ def _publish_gate_check(
     existing = _selected_gate(
         _list(checks_payload.get("check_runs")), external_id, head_sha
     )
+    if native_identity is not None:
+        # An approval event may finish after a merge or a new push. Check
+        # again after collecting evidence, immediately before either write.
+        pr = _mapping(client.get(f"{prefix}/pulls/{native_identity['pr_number']}"))
+        live = _identity(client.repository_slug, pr)
+        revision = {"head_sha", "base_sha", "head_ref", "base_ref"}
+        if any(live[key] != value for key, value in native_identity.items() if key not in revision):
+            raise FallbackError("live_review_gate_identity_drift")
+        obsolete = (
+            live["state"] == "closed"
+            or pr.get("merged") is True
+            or any(live[key] != native_identity[key] for key in revision)
+        )
+        if obsolete and conclusion in {"success", "failure"}:
+            return _skipped_native_gate(head_sha)
+        # A successful initial gate job can unlock the fallback runner.
+        if obsolete or live["draft"] is not False:
+            raise FallbackError("live_review_gate_identity_drift")
     if existing:
         check_id = _integer(existing.get("id"))
         update_payload = dict(payload)
@@ -2130,6 +2161,7 @@ def publish_gate(
         summary=summary,
         check_status=check_status,
         conclusion=conclusion,
+        native_identity=identity if result_receipt is None else None,
     )
 
 
@@ -2168,9 +2200,24 @@ def dispatch_controller_after_gate(
         or not SHA_RE.fullmatch(base_sha)
         or not SHA_RE.fullmatch(head_sha)
         or gate_receipt.get("head_sha") != head_sha
-        or check_run_id is None
-        or check_run_id < 1
     ):
+        raise FallbackError("invalid_controller_handoff_identity")
+    if (
+        source_receipt["schema"] == RECEIPT_SCHEMA
+        and source_receipt.get("status") in {"primary_valid", "stopped"}
+        and source_receipt.get("authorized_fallback") is False
+        and gate_receipt == _skipped_native_gate(head_sha)
+    ):
+        return {
+            "schema": CONTROLLER_HANDOFF_SCHEMA,
+            "status": "not_deliverable",
+            "repository": repository_slug,
+            "pr_number": pr_number,
+            "base_sha": base_sha,
+            "head_sha": head_sha,
+            "raw_text_included": False,
+        }
+    if check_run_id is None or check_run_id < 1:
         raise FallbackError("invalid_controller_handoff_identity")
 
     prefix = f"/repos/{repository_slug}"
