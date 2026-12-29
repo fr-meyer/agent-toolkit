@@ -7,6 +7,10 @@
       "target": ".github/workflows/repository-similarity-preflight-ci.yml"
     },
     {
+      "source": "templates/starter-workflows/youtube-transcript-archive-ci.yml",
+      "target": ".github/workflows/youtube-transcript-archive-ci.yml"
+    },
+    {
       "source": "templates/reusable-workflows/sync-starter-workflow-template-refs-reusable.yml",
       "target": ".github/workflows/sync-starter-workflow-template-refs-reusable.yml"
     },
