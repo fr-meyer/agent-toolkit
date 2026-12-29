@@ -96,5 +96,5 @@ gates:
     - hosted-review-fallback-pilot-separate-approval
     - composite-review-gate-consumers-validated
     - required-check-migration-separate-approval
-current_task: consumer-workflow-validation
-current_task_metadata: .speculoos/tasks/consumer-workflow-validation.yaml
+current_task: transcript-archive-blocks
+current_task_metadata: .speculoos/tasks/transcript-archive-blocks.yaml
