@@ -1,0 +1,43 @@
+id: registered-caption-pilot
+title: "Bind one caption task to a reviewed base without changing protected files in the repair PR"
+status: preparing_publication
+owner: fr-meyer
+branch: feat/registered-caption-pilot
+base_branch: dev
+base_sha: bc4f1d05b0d4b812b84e3724687934321c0fe7e7
+github:
+  issue: null
+  pull_request: null
+  url: null
+scope:
+  - ".github/workflows/speculoos.yml"
+  - ".speculoos/manifest.yaml"
+  - ".speculoos/registered-caption.json"
+  - ".speculoos/tasks/registered-caption-pilot.yaml"
+  - "docs/speculoos-per-pr-staging.md"
+  - "scripts/github/speculoos_pr_contract.py"
+  - "scripts/github/tests/test_speculoos_registered_caption.py"
+  - "specs/registered-caption-pilot/commit-message.txt"
+  - "specs/registered-caption-pilot/pr-body.md"
+  - "templates/starter-workflows/speculoos.yml"
+non_goals:
+  - "No change to the destination guard, trusted canary, App permissions or merge policy."
+  - "No new workflow trigger, reusable workflow reference, deployment or promotion."
+acceptance:
+  - "Reject forks, stale bases, changed registrations, invalid packets and unauthorized paths."
+  - "Validate the exact caption task with the reviewed base validator and preserve the explicit review hold."
+  - "Run the existing contract tests, materialization and workflow checks."
+delivery_policy:
+  mode: stop_after_review
+  reason: Independent verification is required before owner-authorized integration.
+publication_boundary:
+  statement: Changes target dev and reach main only through the separate stable PR.
+documentation_impact:
+  status: documented
+  rationale: "docs/speculoos-per-pr-staging.md documents the registered task, expiration, file inventory and review hold."
+validation:
+  - "python3 -IB -m unittest discover -s scripts/github/tests -p 'test_speculoos*.py'"
+  - "python3 -IB -m unittest discover -s scripts/github/tests -p 'test_pullfrog_speculoos*.py'"
+  - "git diff --check origin/dev...HEAD"
+private_data_scan: required
+publish_authority: Owner authorized qualification, review and verified integration.
