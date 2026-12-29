@@ -2,6 +2,7 @@ import base64
 import os
 import time
 import unittest
+from unittest.mock import Mock, patch
 from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -43,6 +44,51 @@ class ExecutionTests(unittest.TestCase):
         self.assertEqual(r['usage']['attempts'], 2)
         self.assertEqual(r['usage']['cost_microusd'], 8)
         self.assertFalse(r['merge_allowed'])
+
+    def test_result_arrives_between_poll_and_exit_observation(self):
+        # The child can write its entire message and exit just after poll times
+        # out. Keep the session leader owned through the final nonblocking read.
+        context = Mock()
+        receiver, sender = Mock(), Mock()
+        context.Pipe.return_value = receiver, sender
+        process = context.Process.return_value
+        process.pid = 42
+        receiver.poll.side_effect = [False, True]
+        receiver.recv_bytes.return_value = b'{"status":"ok"}'
+        with patch.object(execution.multiprocessing, 'get_context', return_value=context), \
+             patch.object(execution.os, 'waitid', return_value=object()) as wait, \
+             patch.object(execution, '_stop') as stop:
+            value = execution._invoke(self.registry['coding'], {}, 2, lambda: False)
+        self.assertEqual(value, {'status': 'ok'})
+        wait.assert_called_once_with(os.P_PID, 42, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+        receiver.poll.assert_called_with(0)
+        receiver.recv_bytes.assert_called_once_with(self.registry['coding'].max_output_bytes)
+        stop.assert_called_once_with(process)
+        receiver.close.assert_called_once()
+
+    def test_cleanup_denial_reaps_leader_closes_pipe_and_rejects_result(self):
+        context = Mock()
+        receiver, sender = Mock(), Mock()
+        context.Pipe.return_value = receiver, sender
+        process = context.Process.return_value
+        process.pid = 42
+        receiver.poll.return_value = True
+        receiver.recv_bytes.return_value = b'{"status":"ok"}'
+        with patch.object(execution.multiprocessing, 'get_context', return_value=context), \
+             patch.object(execution.os, 'getpgid', return_value=42), \
+             patch.object(execution.os, 'killpg', side_effect=PermissionError):
+            result = self.run_adapter()
+        self.assertEqual(result['reason'], 'runner_lost')
+        self.assertNotIn('candidate', result)
+        process.join.assert_called_once_with(timeout=1)
+        receiver.close.assert_called_once()
+
+    def test_unconfirmed_exit_rejects_worker_result(self):
+        process = Mock(pid=42, exitcode=None)
+        with patch.object(execution.os, 'getpgid', side_effect=ProcessLookupError), \
+             self.assertRaisesRegex(RuntimeError, 'worker_cleanup_unconfirmed'):
+            execution._stop(process)
+        process.join.assert_called_once_with(timeout=1)
 
     def test_unavailable_has_no_fallback(self):
         r = self.run_adapter(registry={})

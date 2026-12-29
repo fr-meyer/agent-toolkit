@@ -49,17 +49,22 @@ def _child(connection, adapter, payload):
 
 
 def _stop(process):
-    if process.pid:
-        try:
+    try:
+        if process.pid:
             # The leader has not been reaped: its PID/PGID cannot be reused.
             # Kill ordinary same-group descendants, not detached/remote work.
             if os.getpgid(process.pid) == process.pid:
                 os.killpg(process.pid, signal.SIGKILL)
             elif process.is_alive():
                 process.kill()
-        except ProcessLookupError:
-            pass
-    process.join(timeout=1)
+    except ProcessLookupError:
+        pass
+    finally:
+        # Even a failed group cleanup must attempt to reap the owned leader.
+        # Propagate cleanup errors so a result cannot certify a failed stop.
+        process.join(timeout=1)
+    if process.exitcode is None:
+        raise RuntimeError('worker_cleanup_unconfirmed')
 
 
 def _invoke(adapter, payload, seconds, cancelled):
@@ -80,21 +85,30 @@ def _invoke(adapter, payload, seconds, cancelled):
                 return {'status': 'cancelled'}
             if time.monotonic() >= deadline:
                 return {'status': 'timeout'}
-            if receiver.poll(min(.02, max(0, deadline-time.monotonic()))):
-                try:
-                    raw = receiver.recv_bytes(adapter.max_output_bytes)
-                    result = json.loads(raw)
-                    return result if isinstance(result, dict) else {'status': 'malformed_output'}
-                except (EOFError, OSError, ValueError):
-                    return {'status': 'malformed_output'}
-            # WNOWAIT observes exit without reaping the session leader. Keep its PID
-            # owned until _stop has killed the group, avoiding both lost PGIDs
-            # and unsafe signalling of a potentially reused PID after reaping.
-            if os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT):
-                return {'status': 'runner_lost'}
+            if not receiver.poll(min(.02, max(0, deadline-time.monotonic()))):
+                # Observe exit without reaping. _stop still owns the leader and
+                # can terminate ordinary descendants even if they hold the pipe.
+                if not os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT):
+                    continue
+                # The worker may have sent its result between poll and waitid.
+                # Never wait for an inherited writer after observing an exit.
+                if not receiver.poll(0):
+                    return {'status': 'runner_lost'}
+            if cancelled():
+                return {'status': 'cancelled'}
+            if time.monotonic() >= deadline:
+                return {'status': 'timeout'}
+            try:
+                raw = receiver.recv_bytes(adapter.max_output_bytes)
+                result = json.loads(raw)
+                return result if isinstance(result, dict) else {'status': 'malformed_output'}
+            except (EOFError, OSError, ValueError):
+                return {'status': 'malformed_output'}
     finally:
-        _stop(process)
-        receiver.close()
+        try:
+            _stop(process)
+        finally:
+            receiver.close()
 
 
 def run(request, plan, *, registry, current_head_sha, now, cancelled=None):
