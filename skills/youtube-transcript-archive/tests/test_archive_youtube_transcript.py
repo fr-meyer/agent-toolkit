@@ -25,6 +25,51 @@ def load_module(script: Path = SCRIPT, name: str = "archive_youtube_transcript")
     return module
 
 
+class CaptionContentTests(unittest.TestCase):
+    def setUp(self):
+        self.archive = load_module()
+
+    def test_payload_inside_timed_cues(self):
+        raw = b"""WEBVTT
+Kind: captions
+Language: en
+
+NOTE This is an actual comment.
+This text must stay out of the transcript.
+
+00:00:01.000 --> 00:00:03.000
+NOTEBOOKS are on the second shelf.
+
+00:00:04.000 --> 00:00:06.000
+Language: English
+
+00:00:07.000 --> 00:00:09.000
+This is an ordinary cue.
+"""
+        clean, timed = self.archive.parse_vtt_bytes(raw)
+        self.assertEqual(clean, ["NOTEBOOKS are on the second shelf.", "Language: English", "This is an ordinary cue."])
+        self.assertEqual(timed, list(zip(["00:00:01.000", "00:00:04.000", "00:00:07.000"], clean)))
+
+    def test_no_lost_lines_in_multiline_cue(self):
+        raw = b"""WEBVTT
+
+00:00:05.000 --> 00:00:09.000
+Applying the filter
+Kind: fruit
+WEBVTT is the format.
+Language: English
+NOTE the name.
+"""
+        clean, timed = self.archive.parse_vtt_bytes(raw)
+        expected = "Applying the filter Kind: fruit WEBVTT is the format. Language: English NOTE the name."
+        self.assertEqual(clean, [expected])
+        self.assertEqual(timed, [("00:00:05.000", expected)])
+
+    def test_no_comment_cue(self):
+        raw = b"WEBVTT\nKind: captions\nLanguage: en\n\nNOTE metadata\nignored\n"
+        self.assertEqual(self.archive.parse_vtt_bytes(raw), ([], []))
+
+
 class CaptionSelectionTests(unittest.TestCase):
     def setUp(self) -> None:
         self.module = load_module()
