@@ -951,7 +951,18 @@ def resolve_event_context(
         if event_id is None or event_id < 1:
             raise CoordinatorError("invalid_event_id")
         delivery_id = f"check-run:{event_id}"
-        kind = "pullfrog_review_completed"
+        # The dry-run workflow also wakes on Speculoos. A trigger label
+        # conveys no authority. The full snapshot still supplies every verdict.
+        name = _text(check_run.get("name"))
+        slug = _text(_mapping(check_run.get("app")).get("slug"))
+        if check_run.get("status") != "completed" or not APP_SLUG_RE.fullmatch(slug):
+            raise CoordinatorError("invalid_check_trigger")
+        if slug == PULLFROG_APP and name in (PULLFROG_CHECK, PULLFROG_APPROVAL_CHECK):
+            kind = "pullfrog_review_completed"
+        elif name.startswith("speculoos") and CHECK_NAME_RE.fullmatch(name):
+            kind = "required_evidence_completed"
+        else:
+            raise CoordinatorError("invalid_check_trigger")
     elif event_name == "workflow_run":
         workflow_run = _mapping(event.get("workflow_run"))
         pull_requests = _list(workflow_run.get("pull_requests"))
