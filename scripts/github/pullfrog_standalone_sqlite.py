@@ -19,6 +19,12 @@ class SQLiteBackend:
                 db.execute('CREATE TABLE metadata (id INTEGER PRIMARY KEY CHECK(id=1), slot BLOB NOT NULL, head BLOB)')
                 db.execute('CREATE TABLE journal (sequence INTEGER PRIMARY KEY, receipt BLOB NOT NULL)')
                 db.execute('INSERT INTO metadata VALUES (1, ?, NULL)', (core.canonical(self.slot),))
+                # Provision once. Never create an empty effect history on reopen.
+                db.execute('CREATE TABLE reservations (id INTEGER PRIMARY KEY CHECK(id=1), '
+                           'ledger BLOB NOT NULL, digest TEXT NOT NULL)')
+                ledger = dict(slot=self.slot, cancelled=False, claims={}, outcomes={})
+                db.execute('INSERT INTO reservations VALUES (1, ?, ?)',
+                           (core.canonical(ledger), core.digest(ledger)))
                 db.commit()
         self.read()
 

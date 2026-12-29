@@ -151,6 +151,119 @@ class ConsumerUpdaterTests(unittest.TestCase):
         self.assertEqual(review["status"], "would_open_manual_review_pr")
         self.assertEqual(self.git(self.consumer, "status", "--porcelain"), "")
 
+    def review_only_arguments(self):
+        self.manifest["consumers"][0]["managedBindings"][0]["divergencePolicy"] = "review-only"
+        self.write(self.shared / MANIFEST, json.dumps(self.manifest))
+        self.source = self.commit(self.shared, "Review customized workflow only")
+        return ("--consumer-filter", "fixture/consumer", "--starter-template-filter", STARTER,
+                "--manual-review-on-divergence")
+
+    def test_review_only_needs_both_manual_filters_before_clone(self):
+        args = self.review_only_arguments()
+        for scope in ((), args[:2], args[2:4]):
+            self.assertEqual(self.run_updater(*scope, "--clone-consumers", "--manual-review-on-divergence"), [])
+            self.assertFalse(self.consumer.exists())
+
+    def test_review_only_commits_one_report_without_touching_workflows(self):
+        self.write(self.shared / STARTER, "steps:\n  - uses: pullfrog/pullfrog@" + "a" * 40
+                   + " # version\n    with:\n      push: disabled\n      shell: restricted\n")
+        args = self.review_only_arguments() + (
+            "--manual-review-delivery", "pr-comment", "--include-normalization-patch",
+            "--manual-review-artifact-dir", ".github/workflows",
+        )
+        custom = "steps:\n  - uses: pullfrog/pullfrog@v0\n"
+        base = self.clone_consumer(custom)
+        preview, = self.run_updater(*args)
+        self.assertEqual(preview["status"], "would_open_manual_review_pr")
+        result, = self.run_updater(*args, execute=True)
+        self.assertEqual(result["status"], "committed_manual_review_no_pr", result["message"])
+        self.assertEqual(result["manualReviewDelivery"], "commit-artifacts")
+        self.assertIsNone(result["normalizationPatchPath"])
+        report = result["reviewReportPath"]
+        self.assertTrue(report.startswith("docs/shared-workflow-reviews/"))
+        self.assertEqual(self.git(self.consumer, "diff", "--name-only", base, "HEAD"), report)
+        self.assertEqual((self.consumer / TARGET).read_bytes(), custom.encode())
+        text = (self.consumer / report).read_text(encoding="utf-8")
+        for expected in ("push: disabled", "shell: restricted", "a" * 40):
+            self.assertIn(expected, text)
+        for legacy in ("ELEVATED_GITHUB_TOKEN", "auto_push", "shared_repository_ref"):
+            self.assertNotIn(legacy, text)
+
+    def test_review_only_rechecks_and_skips_replaced_or_deleted_workflows(self):
+        args = self.review_only_arguments()
+        self.clone_consumer("# Custom workflow\n")
+        preview, = self.run_updater(*args)
+        self.assertEqual(preview["status"], "would_open_manual_review_pr")
+        for new_content in (self.fixture["previous"], self.fixture["current"], None):
+            if new_content is None:
+                (self.origin / TARGET).unlink()
+            else:
+                self.write(self.origin / TARGET, new_content)
+            head = self.commit(self.origin, "Consumer changed workflow")
+            result, = self.run_updater(*args, execute=True)
+            self.assertEqual(result["status"], "review_only_skipped")
+            self.assertIsNone(result["commitSha"])
+            self.assertEqual(self.git(self.consumer, "rev-parse", "HEAD"), head)
+            self.assertEqual(self.git(self.consumer, "status", "--porcelain"), "")
+
+    def test_review_only_rejects_mixed_management(self):
+        args = self.review_only_arguments()
+        self.manifest["consumers"][0]["managedBindings"].append({
+            "starterTemplate": STARTER, "targetPath": ".github/workflows/other.yml", "divergencePolicy": "exact",
+        })
+        self.write(self.shared / MANIFEST, json.dumps(self.manifest))
+        result = self.invoke(*args, "--clone-consumers")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cannot mix", result.stderr)
+        self.assertFalse(self.consumer.exists())
+
+    def map_local_review_origin(self):
+        url = "https://github.com/fixture/consumer.git"
+        self.git(self.consumer, "remote", "set-url", "origin", url)
+        self.env.update({
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": f"url.{self.origin.as_uri()}.insteadOf",
+            "GIT_CONFIG_VALUE_0": url,
+        })
+
+    def test_review_only_refuses_to_replace_existing_remote_branch(self):
+        args = self.review_only_arguments()
+        base = self.clone_consumer("# Custom workflow\n")
+        self.map_local_review_origin()
+        branch = f"chore/sync-shared-workflows-{self.source[:7]}"
+        self.git(self.origin, "branch", branch, base)
+        # Only local file transport is possible. The push must fail before any provider lookup.
+        result = self.invoke(*args, "--create-pr", execute=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        receipt, = json.loads(self.summary.read_bytes())["consumers"]
+        self.assertEqual(receipt["status"], "pr_creation_failed")
+        self.assertIn("git push", receipt["message"])
+        self.assertEqual(self.git(self.origin, "rev-parse", branch), base)
+
+    def test_review_only_targets_registered_repo_with_report_as_pr_body(self):
+        args = self.review_only_arguments()
+        base = self.clone_consumer("# Custom workflow\n")
+        self.map_local_review_origin()
+        (self.root / "gh").write_text(
+            '#!/bin/sh\nset -eu\n'
+            '[ "$1 $2 $3 $4" = "pr create --base dev" ]\n'
+            '[ "${11} ${12}" = "--repo fixture/consumer" ]\n'
+            'cat "${10}" > "$HOME/pr-body"\n'
+            'echo "https://github.com/fixture/consumer/pull/1"\n',
+            encoding="utf-8",
+        )
+        result = self.invoke(*args, "--create-pr", execute=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        receipt, = json.loads(self.summary.read_bytes())["consumers"]
+        self.assertEqual(receipt["status"], "manual_review_pr_opened", receipt["message"])
+        self.assertEqual(self.git(self.origin, "rev-parse", "dev"), base)
+        report = receipt["reviewReportPath"]
+        self.assertEqual(self.git(self.origin, "diff", "--name-only", base, receipt["updaterBranch"]), report)
+        body = (self.root / "pr-body").read_text(encoding="utf-8")
+        self.assertIn((self.consumer / report).read_text(encoding="utf-8"), body)
+        self.assertIn("triggers remain unchanged", body)
+        self.assertNotIn("ELEVATED_GITHUB_TOKEN", body)
+
     def test_local_execution_cannot_request_a_provider_comment(self):
         base = self.clone_consumer(self.fixture["previous"] + "# Customized\n")
         blocked, = self.run_updater(

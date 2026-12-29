@@ -40,8 +40,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  evaluate:
-    name: Claim exact-head remediation
+  publisher_preflight:
+    name: Check publisher configuration
     if: >-
       github.event_name == 'workflow_dispatch' ||
       github.event_name == 'workflow_run' ||
@@ -49,6 +49,23 @@ jobs:
        github.event.check_run.app.slug == 'pullfrog' &&
        (github.event.check_run.name == 'pullfrog' ||
         github.event.check_run.name == 'pullfrog-approval'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    outputs:
+      configured: ${{ steps.presence.outputs.configured }}
+    steps:
+      # No checkout or external action. Export only a boolean. The privileged
+      # checkout remains the only step that receives the credential value.
+      - name: Check for a provisioned publication credential
+        id: presence
+        env:
+          CONFIGURED: ${{ secrets.PULLFROG_REMEDIATION_PUBLISH_TOKEN != '' }}
+        run: echo "configured=$CONFIGURED" >> "$GITHUB_OUTPUT"
+
+  evaluate:
+    name: Claim exact-head remediation
+    needs: publisher_preflight
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -129,6 +146,8 @@ jobs:
       - name: Mint durable idempotent claim
         id: claim
         continue-on-error: true
+        env:
+          PUBLISHER_CONFIGURED: ${{ needs.publisher_preflight.outputs.configured }}
         run: >-
           python scripts/github/pullfrog_cloud_remediation.py prepare-claim
           --receipt artifacts/pullfrog-remediation/evaluate/coordinator.json

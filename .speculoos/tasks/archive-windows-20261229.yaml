@@ -1,0 +1,43 @@
+id: archive-windows-20261229
+title: "Run offline YouTube archive regressions on native Windows"
+status: preparing_publication
+owner: fr-meyer
+branch: test/archive-windows-20261229
+base_branch: dev
+base_sha: b3eb863a5f5a21e31a5d9a0cadb7d542bff30a3a
+github:
+  issue: null
+  pull_request: null
+  url: null
+scope:
+  - ".github/workflows/youtube-transcript-archive-ci.yml"
+  - ".speculoos/manifest.yaml"
+  - ".speculoos/tasks/archive-windows-20261229.yaml"
+  - "docs/github-actions-template-catalog.md"
+  - "skills/youtube-transcript-archive/tests/test_process_interruption.py"
+  - "skills/youtube-transcript-archive/tests/test_youtube_metadata_storage.py"
+  - "specs/archive-windows-20261229/commit-message.txt"
+  - "specs/archive-windows-20261229/pr-body.md"
+  - "templates/repo-workflow-materialization-manifest.json"
+  - "templates/starter-workflows/youtube-transcript-archive-ci.yml"
+non_goals:
+  - "No live media requests or publishing credentials in the archive job."
+  - "No changes to automated merge policy."
+acceptance:
+  - "Verify the pull request head on Windows and run the archive suite with Python 3.13."
+  - "Confirm that an interrupted child stops caption retries."
+  - "Check workflow lint, materialization and reusable workflow references."
+  - "Treat Python syntax warnings as errors and preserve the metadata fixture bytes exactly."
+delivery_policy:
+  mode: stop_after_review
+  reason: Independent verification is required before owner-authorized integration.
+publication_boundary:
+  statement: Changes target dev and reach main only through the separate stable PR.
+documentation_impact:
+  status: documented
+  rationale: "docs/github-actions-template-catalog.md records the archive workflow and its canonical mapping."
+validation:
+  - "python3 -m unittest discover -s skills/youtube-transcript-archive/tests"
+  - "git diff --check origin/dev...HEAD"
+private_data_scan: required
+publish_authority: Owner authorized qualification, review and verified integration.

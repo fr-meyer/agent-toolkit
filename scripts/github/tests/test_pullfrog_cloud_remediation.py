@@ -368,6 +368,30 @@ class PullfrogCloudRemediationTests(unittest.TestCase):
                     run_attempt=1,
                 )
 
+    def test_claim_cli_stops_before_persisting_an_unpublishable_attempt(self):
+        for configured in (None, "", "false", "1", "TRUE", "true"):
+            with self.subTest(configured=configured), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "receipt").write_text(json.dumps(remediation_receipt()))
+                (root / "ledger").write_text(json.dumps(empty_ledger()))
+                argv = [str(SCRIPT), "prepare-claim", "--receipt", str(root / "receipt"),
+                        "--ledger", str(root / "ledger"), "--run-id", "123", "--run-attempt", "1",
+                        "--decision-out", str(root / "decision"), "--claim-out", str(root / "claim"),
+                        "--github-output", str(root / "outputs")]
+                with mock.patch.dict(os.environ), mock.patch.object(sys, "argv", argv):
+                    os.environ.pop("PUBLISHER_CONFIGURED", None)
+                    if configured is not None:
+                        os.environ["PUBLISHER_CONFIGURED"] = configured
+                    status = MODULE.main()
+                ready = configured == "true"
+                self.assertEqual(status, 0 if ready else 2)
+                self.assertEqual((root / "claim").exists(), ready)
+                self.assertIn("ready=" + str(ready).lower(), (root / "outputs").read_text())
+                if not ready:
+                    decision = json.loads((root / "decision").read_text())
+                    self.assertEqual(decision["status"], "blocked")
+                    self.assertEqual(decision["reason"], "publisher_unconfigured")
+
     def test_prepare_claim_cli_emits_identity_for_clean_no_action(self):
         receipt = remediation_receipt()
         receipt["status"] = "clean"
