@@ -8,6 +8,7 @@ from datetime import datetime
 import json
 import os
 from pathlib import Path
+import tempfile
 import time
 
 import pullfrog_cloud_coordinator as cloud
@@ -85,11 +86,34 @@ def build_bundle(event, kind, policy, client, *, run_id, now):
         'repositories': [slug], 'policy_modes': ['standalone']}, 'destination': destination}
 
 
-def main():
+def _diagnostic(bundle, now):
+    # Exercise the real controller but never put its request-bearing journal
+    # (or its lock and temporary files) inside a published directory.
+    with tempfile.TemporaryDirectory(prefix='standalone-admission-') as directory:
+        journal = controller.Journal(Path(directory) / 'journal.json')
+        result = controller.advance(journal, bundle['request'], bundle['event'],
+            bundle['policy'], expected_digest=None, now=now)
+        output = result['output']
+        controller.require(result['changed'] is True and output['status'] == 'admitted'
+            and output['action'] == 'decide', 'admission_not_confirmed')
+        binding = contract.validate_binding(output['binding'], bundle['request'])
+        digest = contract.digest(controller._read(journal.path))
+        controller.require(digest == result['journal_digest'], 'journal_digest_mismatch')
+
+    # Only fixed labels, a validated SHA and a locally computed checksum may
+    # cross the diagnostic boundary. Never serialize a controller result here.
+    return {'schema': 'pullfrog-standalone-hosted-diagnostic.v2', 'status': 'admitted',
+        'head_sha': binding['head_sha'], 'journal_digest': digest,
+        'live_execution_allowed': False, 'merge_allowed': False,
+        'remaining_gates': ['hosted_durable_claim_store', 'decision_transport_qualification',
+            'coding_cli_isolation_and_billing_hard_stop', 'separate_publisher_qualification']}
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--policy', required=True)
-    parser.add_argument('--out-dir', required=True)
-    args = parser.parse_args()
+    parser.add_argument('--summary-file', required=True)
+    args = parser.parse_args(argv)
     try:
         event = controller._read(Path(os.environ['GITHUB_EVENT_PATH']))
         policy = controller._read(Path(args.policy))
@@ -99,21 +123,16 @@ def main():
         now = int(time.time())
         bundle = build_bundle(event, os.environ.get('GITHUB_EVENT_NAME'), policy, client,
             run_id=int(os.environ.get('GITHUB_RUN_ID', '0')), now=now)
-        out = Path(args.out_dir); out.mkdir(parents=True, exist_ok=True)
-        result = controller.advance(controller.Journal(out/'diagnostic-journal.json'), bundle['request'], bundle['event'], bundle['policy'], expected_digest=None, now=now)
-        summary = {'schema': 'pullfrog-standalone-hosted-diagnostic.v1', 'status': result['output']['status'],
-            'binding': result['output']['binding'], 'journal_digest': result['journal_digest'],
-            'live_execution_allowed': False, 'merge_allowed': False,
-            'remaining_gates': ['hosted_durable_claim_store', 'decision_transport_qualification',
-                'coding_cli_isolation_and_billing_hard_stop', 'separate_publisher_qualification']}
-        (out/'summary.json').write_text(json.dumps(summary, sort_keys=True))
-        print(json.dumps(summary, sort_keys=True))
+        encoded = json.dumps(_diagnostic(bundle, now), sort_keys=True)
+        with Path(args.summary_file).open('x', encoding='utf-8') as stream:
+            stream.write(encoded + '\n')
+        print(encoded)
         return 0
-    except (contract.ContractError, cloud.CoordinatorError) as exc:
-        print(json.dumps({'status': 'stopped', 'reason': exc.code, 'live_execution_allowed': False, 'merge_allowed': False}))
-        return 2
-    except (KeyError, TypeError, ValueError, OSError):
-        print(json.dumps({'status': 'stopped', 'reason': 'invalid_or_unavailable_trusted_input', 'live_execution_allowed': False, 'merge_allowed': False}))
+    except Exception:
+        # The log is public too. A client, invalid input or a journal failure
+        # can include sensitive values in its exception message or code.
+        print(json.dumps({'status': 'stopped', 'reason': 'diagnostic_unavailable',
+            'live_execution_allowed': False, 'merge_allowed': False}))
         return 2
 
 

@@ -56,15 +56,15 @@ jobs:
           set -euo pipefail
           python3 scripts/github/pullfrog_standalone_github.py \
             --policy scripts/github/pullfrog_standalone_policy.json \
-            --out-dir artifacts/standalone-admission
-      - name: Retain diagnostic checkpoint, not a live claim permit
-        if: always()
+            --summary-file "$RUNNER_TEMP/standalone-summary-v2.json"
+      - name: Retain only the redacted admission summary
+        if: success()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: standalone-admission-diagnostic-${{ github.run_id }}-${{ github.run_attempt }}
-          path: artifacts/standalone-admission/
-          if-no-files-found: ignore
-          retention-days: 90
+          path: ${{ runner.temp }}/standalone-summary-v2.json
+          if-no-files-found: error
+          retention-days: 1
 
 # Intentionally no provider, worker, publisher, merge, secrets or write permissions.
 # This opt-in diagnostic does not activate the hosted coding/remediation loop.

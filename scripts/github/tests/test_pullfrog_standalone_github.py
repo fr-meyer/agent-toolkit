@@ -1,9 +1,14 @@
 """Hosted adapter fake-client and static workflow tests, never network calls."""
 import copy
+from contextlib import redirect_stderr, redirect_stdout
+import io
 import json
+import os
 from pathlib import Path
 import sys
+import tempfile
 import unittest
+from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import pullfrog_standalone_github as gh
 import pullfrog_standalone_contract as contract
@@ -88,6 +93,84 @@ class GitHubAdmissionTests(unittest.TestCase):
         self.event['issue']['number'] = True
         with self.assertRaises(contract.ContractError): self.build()
 
+    def run_diagnostic(self, root, kind='issue_comment'):
+        policy, event = root / 'policy.json', root / 'event.json'
+        policy.write_text(json.dumps(self.policy))
+        event.write_text(json.dumps(self.event))
+        env = {'GITHUB_REPOSITORY': 'owner/repo', 'GITHUB_EVENT_PATH': str(event),
+               'GITHUB_EVENT_NAME': kind, 'GITHUB_RUN_ID': '99'}
+        logs = io.StringIO()
+        with patch.dict(os.environ, env, clear=True), patch.object(gh.time, 'time', return_value=110), \
+                patch.object(gh.cloud, 'GitHubReadClient', return_value=self.client), \
+                patch.object(tempfile, 'tempdir', str(root)), redirect_stdout(logs), redirect_stderr(logs):
+            code = gh.main(['--policy', str(policy), '--summary-file', str(root / 'summary.json')])
+        # Include hidden files and journal locks in the assertion.
+        self.assertEqual(sorted(p.name for p in root.iterdir() if p not in (event, policy)),
+                         ['summary.json'] if code == 0 else [])
+        self.assertNotIn('fixture', logs.getvalue())
+        self.assertNotIn('private marker', logs.getvalue())
+        return code, json.loads(logs.getvalue())
+
+    def test_only_allowlisted_summary_survives_success(self):
+        self.pr['body'] = 'private marker in PR body'
+        self.event['inputs'] = {'pr_number': '1', 'task': 'private marker in manual request'}
+        for kind in ('issue_comment', 'workflow_dispatch'):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                code, summary = self.run_diagnostic(root, kind)
+                self.assertEqual(code, 0, summary)
+                self.assertEqual(summary, json.loads((root / 'summary.json').read_text()))
+                self.assertEqual(set(summary), {'schema', 'status', 'head_sha', 'journal_digest',
+                    'live_execution_allowed', 'merge_allowed', 'remaining_gates'})
+                self.assertEqual(summary['status'], 'admitted')
+                self.assertEqual(summary['head_sha'], self.pr['head']['sha'])
+                self.assertRegex(summary['journal_digest'], r'^[0-9a-f]{64}$')
+                self.assertIs(summary['live_execution_allowed'], False)
+                self.assertIs(summary['merge_allowed'], False)
+
+    def test_no_artifact_or_raw_error_when_admission_fails(self):
+        self.policy['enabled'] = False
+        with tempfile.TemporaryDirectory() as tmp:
+            code, error = self.run_diagnostic(Path(tmp))
+            self.assertEqual(code, 2)
+            self.assertEqual(error['status'], 'stopped')
+            self.assertEqual(self.calls, [])
+        self.policy['enabled'] = True
+        self.pr['body'] = 'private marker in request'
+        original = gh.controller.advance
+        written = []
+
+        def fail_after_commit(journal, *args, **kwargs):
+            original(journal, *args, **kwargs)
+            written.append('private marker' in journal.path.read_text())
+            raise contract.ContractError('private marker in exception')
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(gh.controller, 'advance', side_effect=fail_after_commit):
+            code, error = self.run_diagnostic(Path(tmp))
+            self.assertEqual(written, [True])
+            self.assertEqual(code, 2)
+            self.assertEqual(error, {'status': 'stopped', 'reason': 'diagnostic_unavailable',
+                                     'live_execution_allowed': False, 'merge_allowed': False})
+
+    def test_non_admission_and_unbound_results_are_not_exported(self):
+        original = gh.controller.advance
+        for mutation in ('ignored', 'mismatched_binding', 'unknown_digest'):
+            def change_result(*args, **kwargs):
+                result = original(*args, **kwargs)
+                if mutation == 'ignored':
+                    result['output']['status'] = 'ignored'
+                elif mutation == 'mismatched_binding':
+                    result['output']['binding']['initiator'] = 'private marker'
+                else:
+                    result['journal_digest'] = 'private marker'
+                return result
+
+            with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as tmp, \
+                    patch.object(gh.controller, 'advance', side_effect=change_result):
+                code, error = self.run_diagnostic(Path(tmp))
+                self.assertEqual(code, 2)
+                self.assertEqual(error['status'], 'stopped')
+
 
 class HostedWorkflowPolicyTests(unittest.TestCase):
     def setUp(self):
@@ -120,6 +203,17 @@ class HostedWorkflowPolicyTests(unittest.TestCase):
         for action in uses:
             self.assertRegex(action, r'^[\w/-]+@[0-9a-f]{40}$')
         self.assertNotIn('ref: \u0024{{ github.event.pull_request'.replace('\u0024', '$'), self.text)
+
+
+    def test_uploads_one_versioned_summary_only_on_success(self):
+        self.assertIn('--summary-file "$RUNNER_TEMP/standalone-summary-v2.json"', self.text)
+        self.assertNotIn('--out-dir', self.text)
+        self.assertNotIn('always()', self.text)
+        self.assertEqual(self.text.count('uses: actions/upload-artifact@'), 1)
+        self.assertIn('if: success()\n        uses: actions/upload-artifact@', self.text)
+        self.assertIn('          path: $' + '{{ runner.temp }}/standalone-summary-v2.json\n'
+                      '          if-no-files-found: error\n          retention-days: 1\n', self.text)
+        self.assertNotIn('artifacts/standalone-admission', self.text)
 
 
 if __name__ == '__main__': unittest.main()

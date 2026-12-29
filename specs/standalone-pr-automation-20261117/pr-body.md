@@ -11,6 +11,8 @@
 - Recheck live authority, exact base/head refs and conserved deadlines at the actual HTTP effect boundary; reject ambiguous test timeouts as infrastructure retries.
 
 - Repair hosted Pullfrog review 5989789210: retain scoped work under green CI, cancel unstarted action intents, bound actual SDK work by original aggregate deadline, and reject lossy cross-language integers.
+- Preserve the explicit review hold in the Speculoos report and reject missing or ambiguous delivery policy.
+- Keep request-bearing diagnostic journals private and upload only the redacted v2 summary on successful admission.
 
 ## Scope and limitations
 

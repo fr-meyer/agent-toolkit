@@ -472,7 +472,8 @@ Use this as the repo-local validation entrypoint when the repository-similarity-
 - **Canonical source:** `templates/starter-workflows/pullfrog-standalone-admission.yml`
 - **Live/runtime copy:** `.github/workflows/pullfrog-standalone-admission.yml`
 - **Governed by:** repo-workflow materialization manifest
-- **Purpose:** authenticate an exact comment/manual request independently of Speculoos and emit a bounded diagnostic checkpoint.
+- **Purpose:** authenticate an exact comment/manual request independently of Speculoos and report the admission result.
+- **Retention** is one day for a successful redacted v2 summary. Failed runs skip upload. The private journal, task and initiator stay out of the artifact.
 - **Security boundary:** disabled by default; immutable trusted controller SHA; read-only token; no PR-source checkout, provider, worker, publisher or merge job; no persisted checkout credentials.
 - **Not qualification:** local CAS and artifact upload do not establish hosted durable claim persistence, coding/Decision runtime isolation, billing hard-stop, authentic live review collection or publisher readiness.
 - See `docs/standalone-pr-automation.md` for acceptance gates and rollback boundaries.

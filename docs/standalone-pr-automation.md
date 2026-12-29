@@ -61,8 +61,28 @@ with exact canonical repository/immutable actor IDs, protected branches, paths,
 budget and enabled:true. An exact /pr-automation run comment or manual PR/task
 request is authenticated; normal discussion, forks, PR-author trust alone and
 Pullfrog comments cannot initiate. Stable comment/run IDs and original creation
-time prevent delivery/rerun from reminting request authority. The summary says
-live_execution_allowed:false; the diagnostic is not the coding workflow.
+time prevent delivery/rerun from reminting request authority.
+
+The diagnostic exercises admission with a temporary private journal. After
+checking its digest and exact request binding, it removes that directory and
+writes a single new `standalone-summary-v2.json` in the runner's temporary
+directory. Only the head SHA, journal checksum, fixed status and outstanding
+gates appear alongside `live_execution_allowed: false` and `merge_allowed: false`.
+The workflow retains that one file for one day on success. Failed admission
+emits a fixed stop message and skips upload. The required `--summary-file`
+argument prevents older controllers that export entire journals from running
+under this workflow. Neither the journal nor the summary qualifies a hosted claim.
+
+## Review-only delivery
+
+The repository's Speculoos report carries `delivery_policy.mode` and
+`delivery_policy.stop_after_review` separately from source validation status.
+This task requires `stop_after_review` even if every source check passes. Invalid,
+missing or duplicate policy fields block validation and retain the hold. The
+report omits the reason text and always sets `merge_allowed` and
+`auto_merge_allowed` to false. A downstream consumer must honor the hold
+independently of a successful CI conclusion. No merge controller is activated
+by these changes.
 
 ## Remaining live acceptance gates
 
