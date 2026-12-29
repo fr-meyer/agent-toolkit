@@ -1,0 +1,3 @@
+Preserve literal nonbreaking-space entity names in WebVTT captions
+
+Task caption-entity-20261229. Feature PRs target `dev`. Release/promotion PRs target `main`.
