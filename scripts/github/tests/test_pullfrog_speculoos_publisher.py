@@ -87,7 +87,8 @@ class PublisherTest(unittest.TestCase):
     def installation_context(self):
         return self.context
 
-    def create_check_run(self, path, payload, *, context):
+    def create_check_run(self, path, payload, *, context, before_send):
+        before_send(lambda: publisher._authority(self, self.pin, lambda: self.now))
         self.posts.append((path, payload, context))
         self.data[CHECKS] = dict(total_count=1, check_runs=[self.check])
         self.after_send()
@@ -169,6 +170,24 @@ class PublisherTest(unittest.TestCase):
         with self.assertRaisesRegex(A.EvidenceError, "approved_revision_changed"):
             self.publish()
         self.assertFalse(self.posts)
+
+    def test_unrelated_repository_counters_do_not_spend_the_head(self):
+        def update(path):
+            if path == PREFIX + "/pulls/108":
+                for side in ("head", "base"):
+                    self.data[path][side]["repo"].update(
+                        open_issues_count=self.reads[path], pushed_at=iso(self.reads[path]))
+        self.on_read = update
+        self.assertEqual(self.publish()["delivery"], "created")
+        self.assertEqual(len(self.posts), 1)
+
+    def test_repository_identity_change_on_readback_still_blocks(self):
+        def rename():
+            self.data[PREFIX + "/pulls/108"]["base"]["repo"]["full_name"] = "wrong/repo"
+        self.after_send = rename
+        with self.assertRaisesRegex(A.EvidenceError, "repository_identity_changed"):
+            self.publish()
+        self.assertEqual(len(self.posts), 1)
 
     def test_matching_check_appearing_after_reservation_is_only_reconciled(self):
         def observed(path):

@@ -108,7 +108,7 @@ class _Writer:
                             permissions=self.permissions, expires_at=self.expiry)
         return self.context
 
-    def create_check_run(self, path, payload, *, context):
+    def create_check_run(self, path, payload, *, context, before_send):
         external_id = payload["external_id"]
         _require(not self.sent and self.context is not None and context == self.context
                  and path == publisher.PREFIX + "/check-runs"
@@ -116,7 +116,12 @@ class _Writer:
                  and payload == dict(name=evidence.CHECK_NAME, head_sha=self.pin.head_sha,
                                      external_id=external_id, status="completed", conclusion="success"))
         self.sent = True
-        return _request("POST", path, self.token, body=payload, guard=self._approve)
+
+        def guard():
+            self._approve()
+            before_send(self._approve)
+
+        return _request("POST", path, self.token, body=payload, guard=guard)
 
     def revoke(self):
         if self.token is not None:

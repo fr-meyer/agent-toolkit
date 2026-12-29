@@ -65,9 +65,11 @@ with three trusted ports.
   reading the approval. It returns only `operator_id`, `app_id`, `installation_id`,
   `active`, `repository_ids`, `permissions` and `expires_at` in Unix seconds.
   Require one repository, checks write and at most the implicit metadata read.
-- `writer.create_check_run(path, payload, context=...)` must bind the same
-  active installation and authorization through transmission. Return the
-  created check object. Disable redirects and automatic retries.
+- `writer.create_check_run(path, payload, context=..., before_send=...)`
+  must bind the same installation and authorization through transmission.
+  Invoke `before_send(assert_current_grant)` after connecting and immediately
+  before the POST. The callback must raise on revocation or expiry. Return
+  the created check object. Disable redirects and automatic retries.
 
 The publisher verifies signed evidence, records a single attempt per App,
 repository and head, then rechecks the signature, check history, refs and

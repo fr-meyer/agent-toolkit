@@ -82,6 +82,20 @@ class PullfrogCloudRemediationWorkflowPolicyTests(unittest.TestCase):
         self.assertIn("  cancel-in-progress: false", self.template)
         self.assertIn("timeout-minutes: 25", self.template)
 
+    def test_only_publisher_presence_flows_to_claim(self):
+        setup, rest = self.template.split("  evaluate:\n", 1)
+        setup = setup.split("  publisher_preflight:\n", 1)[1]
+        self.assertIn("    permissions: {}", setup)
+        self.assertNotIn("uses:", setup)
+        self.assertIn("CONFIGURED: ${{ secrets.PULLFROG_REMEDIATION_PUBLISH_TOKEN != '' }}", setup)
+        self.assertEqual(setup.count("secrets."), 1)
+        self.assertIn("configured: ${{ steps.presence.outputs.configured }}", setup)
+        claim = rest.split("  remediate:\n", 1)[0]
+        self.assertIn("needs: publisher_preflight", claim)
+        self.assertIn("PUBLISHER_CONFIGURED: ${{ needs.publisher_preflight.outputs.configured }}", claim)
+        self.assertNotIn("secrets.", claim)
+        self.assertEqual(rest.count("secrets.PULLFROG_REMEDIATION_PUBLISH_TOKEN"), 1)
+
     def test_provider_and_publisher_permissions_are_separated(self):
         self.assertEqual(top_level_section(self.template, "permissions"), "  contents: read\n")
         self.assertEqual(self.template.count("      id-token: write\n"), 3)

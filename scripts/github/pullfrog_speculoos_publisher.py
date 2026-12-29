@@ -12,7 +12,7 @@ from pathlib import Path
 import sqlite3
 import sys
 import time
-from typing import Protocol
+from typing import Callable, Protocol
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pullfrog_speculoos_attestation as evidence  # noqa: E402
@@ -40,7 +40,8 @@ class Approval:
 class ChecksWriter(Protocol):
     """Single installation transport. The POST must never follow redirects or retry."""
     def installation_context(self) -> dict: ...
-    def create_check_run(self, path: str, payload: dict, *, context: dict) -> dict: ...
+    def create_check_run(self, path: str, payload: dict, *, context: dict,
+                         before_send: Callable[[Callable[[], object]], None]) -> dict: ...
 
 
 def _require(valid, code):
@@ -94,7 +95,28 @@ class _Reader:
         self.checks_path = f"{PREFIX}/commits/{pin.head_sha}/check-runs?per_page=100"
         self.pin = pin
 
+    def _repository(self, repo):
+        _require(_positive(repo["id"]) and repo["id"] == self.pin.repository_id
+                 and repo["full_name"] == evidence.REPO, "repository_identity_changed")
+        return dict(id=repo["id"], full_name=repo["full_name"])
+
     def get(self, path):
+        if path == f"{PREFIX}/actions/runs/{self.pin.run_id}":
+            run = deepcopy(self.reader.get(path))
+            run["repository"] = self._repository(run["repository"])
+            if "head_repository" in run:
+                run["head_repository"] = self._repository(run["head_repository"])
+            return run
+        if path == f"{PREFIX}/pulls/{self.pin.pr_number}":
+            # GitHub embeds mutable repository statistics on both sides. Only
+            # compare the live revision and identity, including during readback.
+            pull = self.reader.get(path)
+            revision = {key: pull[key] for key in ("number", "state")}
+            for name in ("head", "base"):
+                side = pull[name]
+                revision[name] = dict(ref=side["ref"], sha=side["sha"],
+                                      repo=self._repository(side["repo"]))
+            return revision
         if path == self.checks_path:
             # The API's default 'latest' filter can hide duplicate runs.
             path += f"&filter=all&check_name={evidence.CHECK_NAME}"
@@ -122,8 +144,7 @@ def _snapshot(client, pin):
         ref = client.get(f"{PREFIX}/git/ref/heads/{branch}")
         _require(ref.get("ref") == f"refs/heads/{branch}" and ref["object"].get("type") == "commit"
                  and ref["object"].get("sha") == sha, "live_ref_changed")
-    pull = client.get(f"{PREFIX}/pulls/{pin.pr_number}")
-    pr = {key: pull[key] for key in ("number", "state", "head", "base")}
+    pr = client.get(f"{PREFIX}/pulls/{pin.pr_number}")
     _require(run.get("id") == pin.run_id and run.get("run_attempt") == pin.run_attempt
              and artifact.get("id") == pin.artifact_id and pr.get("number") == pin.pr_number
              and pr["head"]["sha"] == pin.head_sha and pr["base"]["sha"] == pin.base_sha,
@@ -193,11 +214,21 @@ def _publish(client, download, writer, pin, ledger):
             latest = _snapshot(client, pin)
             _require(latest == snapshot, "evidence_changed_before_publication")
             context = _authority(writer, pin, now)
-            fresh, _ = evidence._source_bundle_parts(raw, **latest, now=now())
-            _require(fresh == source and _future(context["expires_at"], now())
-                     and _future(pin.expires_at, now()), "publication_window_closed")
+
+            def before_send(assert_current_grant):
+                # The installation refresh and TLS handshake can both block.
+                # Recheck live facts here, then expiry after the last grant read.
+                _require(not client.get(client.checks_path)["check_runs"], "check_already_present")
+                current = _snapshot(client, pin)
+                _require(current == snapshot, "evidence_changed_before_publication")
+                assert_current_grant()
+                fresh, _ = evidence._source_bundle_parts(raw, **current, now=now())
+                _require(fresh == source and _future(context["expires_at"], now())
+                         and _future(pin.expires_at, now()), "publication_window_closed")
+
             try:
-                created = writer.create_check_run(PREFIX + "/check-runs", intent, context=context)
+                created = writer.create_check_run(PREFIX + "/check-runs", intent, context=context,
+                                                  before_send=before_send)
             except Exception:
                 # Ambiguous transport outcome. The committed claim remains spent.
                 pass
@@ -209,11 +240,11 @@ def _publish(client, download, writer, pin, ledger):
         client, download, pr_number=pin.pr_number, run_id=pin.run_id,
         artifact_id=pin.artifact_id, repository_id=pin.repository_id,
         trusted_app_id=pin.app_id, expected_source_sha=pin.source_sha, now=now())
+    context = _authority(writer, pin, now)
     final_checks = client.get(client.checks_path)["check_runs"]
     _require(len(final_checks) == 1, "published_check_missing")
     latest = _snapshot(client, pin)
     _require(latest == snapshot, "evidence_changed_after_publication")
-    context = _authority(writer, pin, now)
     fresh, _ = evidence._source_bundle_parts(raw, **latest, now=now())
     _require(receipt == evidence._verify_head_check(fresh, final_checks[0], pin.app_id)
              and (check_id is None or check_id == receipt["check_run_id"])

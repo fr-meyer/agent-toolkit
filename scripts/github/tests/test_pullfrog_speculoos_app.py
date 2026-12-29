@@ -149,6 +149,65 @@ class AppTest(unittest.TestCase):
             self.publish()
         self.assertEqual((self.count(CREATE), self.count(REVOKE)), (0, 1))
 
+    def test_main_changed_during_installation_refresh_prevents_create(self):
+        def drift(path):
+            if path == INVENTORY and self.count(path) == 2:
+                self.fixture.data[fixtures.PREFIX + "/git/ref/heads/main"]["object"]["sha"] = fixtures.HEAD
+        self.after_request = drift
+        with self.assertRaises(Error):
+            self.publish()
+        self.assertEqual((self.count(CREATE), self.count(REVOKE)), (0, 1))
+
+    def test_main_changed_during_final_installation_refresh_invalidates_receipt(self):
+        def drift(path):
+            if path == INVENTORY and self.count(path) == 3:
+                self.fixture.data[fixtures.PREFIX + "/git/ref/heads/main"]["object"]["sha"] = fixtures.HEAD
+        self.after_request = drift
+        with self.assertRaises(Error):
+            self.publish()
+        self.assertEqual((self.count(CREATE), self.count(REVOKE)), (1, 1))
+
+    def test_dev_changed_while_connecting_prevents_create(self):
+        def drift():
+            if self.count(INVENTORY) == 2:
+                self.fixture.data[fixtures.PREFIX + "/git/ref/heads/dev"]["object"]["sha"] = fixtures.HEAD
+        self.on_connect = drift
+        with self.assertRaises(Error):
+            self.publish()
+        self.assertEqual((self.count(CREATE), self.count(REVOKE)), (0, 1))
+
+    def test_run_becoming_stale_while_connecting_prevents_create(self):
+        self.fixture.data[fixtures.PREFIX + "/actions/runs/111"].update(
+            created_at=fixtures.iso(-3599), run_started_at=fixtures.iso(-3598),
+            updated_at=fixtures.iso(-3597))
+        def elapse():
+            if self.count(INVENTORY) == 2:
+                self.fixture.now += 10
+        self.on_connect = elapse
+        with self.assertRaises(Error):
+            self.publish()
+        self.assertEqual((self.count(CREATE), self.count(REVOKE)), (0, 1))
+
+    def test_artifact_expiry_during_final_grant_read_prevents_create(self):
+        self.fixture.data[fixtures.PREFIX + "/actions/artifacts/222"]["expires_at"] = fixtures.iso(3)
+        def grant():
+            if self.fixture.reads[fixtures.PREFIX + "/pulls/108"] == 3:
+                self.fixture.now += 10
+            return self.grant
+        with self.assertRaises(Error):
+            app.publish_with_app(self.fixture, lambda _: self.fixture.raw,
+                approval=self.fixture.pin, ledger=self.fixture.ledger,
+                app_jwt=lambda: APP_AUTH, current_grant=grant)
+        self.assertEqual((self.count(CREATE), self.count(REVOKE)), (0, 1))
+
+    def test_late_existing_check_is_reconciled_without_duplicate(self):
+        def observed():
+            if self.count(INVENTORY) == 2:
+                self.fixture.data[fixtures.CHECKS] = dict(total_count=1, check_runs=[self.fixture.check])
+        self.on_connect = observed
+        self.assertEqual(self.publish()["delivery"], "reconciled")
+        self.assertEqual((self.count(CREATE), self.count(REVOKE)), (0, 1))
+
     def test_lost_create_response_reconciles_without_second_attempt(self):
         def lose(path):
             if path == CREATE:
