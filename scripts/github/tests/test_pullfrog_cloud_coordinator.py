@@ -656,11 +656,38 @@ class PullfrogCloudCoordinatorTests(unittest.TestCase):
             "invalid_pullfrog_review_comment", malformed_receipt["coordinator_blockers"]
         )
 
+    def test_shadow_check_is_evidence_only_and_does_not_replace_legacy_check(self):
+        shadow = check("speculoos-exact-head", app="test-shadow-checks", check_id=201)
+        shadow["pull_requests"] = [{"number": 94}]
+        ctx = MODULE.resolve_event_context("check_run", {"check_run": shadow}, "", "", "123")
+        self.assertEqual(ctx["event_kind"], "required_evidence_completed")
+        self.assertEqual(ctx["delivery_id"], "check-run:201")
+        snapshot = base_snapshot(with_findings=True)
+        snapshot["event"].update(kind=ctx["event_kind"], delivery_id=ctx["delivery_id"])
+        snapshot["check_runs"][-1]["conclusion"] = "failure"
+        snapshot["check_runs"].append(shadow)
+        result = MODULE.evaluate_snapshot(snapshot)
+        self.assertEqual(result["status"], "stopped")
+        self.assertEqual(result["would_action"], "none")
+        self.assertIn("check_speculoos_failure", result["cycle_decision"]["blockers"])
+
+    def test_check_trigger_identity_and_completion(self):
+        def resolve(row):
+            row["pull_requests"] = [{"number": 94}]
+            return MODULE.resolve_event_context("check_run", {"check_run": row}, "", "", "123")
+        self.assertEqual(resolve(check("pullfrog-approval"))["event_kind"], "pullfrog_review_completed")
+        self.assertEqual(resolve(check("speculoos", app="github-actions"))["event_kind"],
+                         "required_evidence_completed")
+        for row in (check("pullfrog", app="other"), check("unrelated"),
+                    dict(check("pullfrog"), status="in_progress"),
+                    dict(check("speculoos-exact-head"), app={})):
+            with self.subTest(trigger=row), self.assertRaisesRegex(MODULE.CoordinatorError, "invalid_check_trigger"):
+                resolve(row)
+
     def test_event_resolver_accepts_only_one_exact_pr(self):
         event = {
             "check_run": {
-                "id": 12,
-                "head_sha": HEAD_SHA,
+                **check("pullfrog", check_id=12),
                 "pull_requests": [{"number": 94}],
             }
         }
