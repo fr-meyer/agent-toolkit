@@ -430,12 +430,23 @@ def _review_findings(
             continue
         comment_id = _integer(item.get("id"))
         path = _text(item.get("path"))
-        line = _integer(item.get("line")) or _integer(item.get("original_line")) or 1
+        # GitHub may retain only the original position of a deleted line.
+        # A malformed current line cannot silently turn into a different anchor.
+        raw_line = item.get("line")
+        if raw_line is None:
+            raw_line = item.get("original_line")
+        line = _integer(raw_line)
+        if raw_line is None and (
+            item.get("subject_type") == "file"
+            or ("side" not in item and "subject_type" not in item)
+        ):
+            # File-level and legacy location-free comments have no diff line.
+            line = 1
         if _text(item.get("commit_id")) != head_sha:
             blockers.append("stale_pullfrog_review_comment")
             continue
         body = " ".join(_text(item.get("body")).split()).casefold()
-        if comment_id is None or comment_id < 1 or not valid_path(path) or line < 1 or not body:
+        if comment_id is None or comment_id < 1 or not valid_path(path) or line is None or line < 1 or not body:
             blockers.append("invalid_pullfrog_review_comment")
             continue
         # Preserve historical unsided anchors. Explicit sides distinguish

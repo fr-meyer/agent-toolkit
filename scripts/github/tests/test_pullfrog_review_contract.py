@@ -203,6 +203,31 @@ class PullfrogReviewContractTests(unittest.TestCase):
         self.assertEqual({item["side"] for item in findings}, {"LEFT", "RIGHT"})
         self.assertEqual(len({item["id"] for item in findings}), 2)
 
+    def test_deleted_line_readback_uses_original_line_without_inventing_an_anchor(self):
+        fixture = snapshot()
+        fixture["reviews"] = [review(body=MARKER_BODY.replace("No new issues found", "One issue"))]
+        deleted = {
+            "id": 701, "pull_request_review_id": 601, "commit_id": HEAD_SHA,
+            "path": "deleted.py", "line": None, "original_line": 24,
+            "subject_type": "line", "side": "LEFT",
+            "body": "Check this change.", "user": {"login": "pullfrog[bot]"},
+        }
+
+        def evaluate(**fields):
+            fixture["review_comments"] = [{**deleted, **fields}]
+            return MODULE.evaluate_contract(fixture, MODULE.REVIEW_ONLY_EVIDENCE_PROFILE)
+
+        result = evaluate()
+        self.assertEqual(result["status"], "findings")
+        self.assertEqual(result["review"]["findings"][0]["line"], 24)
+        self.assertEqual(result, evaluate(line=24))
+        for fields in ({"original_line": None}, {"original_line": False}, {"line": 0},
+                       {"line": "24"}, {"line": False}, {"line": -1}):
+            with self.subTest(fields=fields):
+                blocked = evaluate(**fields)
+                self.assertIn("invalid_pullfrog_review_comment", blocked["blockers"])
+                self.assertEqual(blocked["gate"]["conclusion"], "failure")
+
     def test_invalid_explicit_comment_side_blocks_the_review(self):
         for side in (None, "", "left", "RIGHT ", ["LEFT"]):
             with self.subTest(side=side):
