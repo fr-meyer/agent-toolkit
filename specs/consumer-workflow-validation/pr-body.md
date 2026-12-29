@@ -17,7 +17,7 @@ docs/github-actions-template-catalog.md and docs/cross-repo-workflow-updater-con
 
 ## Publication Boundary
 
-Owner approval covers source review and normal checks only. No credential change, manual rerun, live pilot, merge, deployment or release is authorized. Close the PR to withdraw it.
+The owner separately authorized manual integration of this PR into `dev` after review and normal checks. No auto-merge, credential or settings changes, live pilot, deployment or release.
 
 ## Changed Files For Publish
 

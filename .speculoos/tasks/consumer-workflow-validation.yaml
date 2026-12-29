@@ -1,14 +1,14 @@
 id: consumer-workflow-validation
 title: Isolate Toolkit checkout and validate exact consumer updates
-status: preparing_publication
+status: in_review
 owner: fr-meyer
 branch: fix/consumer-workflow-validation
 base_branch: dev
-base_sha: d59277166070dcff82cea88adae15c51d2782b2a
+base_sha: fd5c572f0b6ab426a201fac8bd68cdbbf346b0ce
 github:
   issue: null
-  pull_request: null
-  url: null
+  pull_request: 114
+  url: https://github.com/fr-meyer/agent-toolkit/pull/114
 scope:
   - .github/workflows/cross-repo-workflow-updater-reusable.yml
   - .github/workflows/pr-automation-dogfood-pr-trigger.yml
@@ -35,7 +35,7 @@ acceptance:
 delivery_policy:
   mode: inherit_branch_policy
 publication_boundary:
-  statement: Source review only. No permission to merge, dispatch a pilot, deploy or release.
+  statement: Source review and separate owner-approved integration of this PR into dev only. No auto-merge, pilot, deployment or release.
 documentation_impact:
   status: documented
   rationale: docs/github-actions-template-catalog.md and docs/cross-repo-workflow-updater-contract.md describe the credential boundary and reproducible synthetic check.
@@ -43,4 +43,4 @@ validation:
   - python3 -m unittest discover -s scripts/github/tests
   - git diff --check origin/dev...HEAD
 private_data_scan: required
-publish_authority: Owner authorized source publication and normal checks only.
+publish_authority: Owner authorized source publication, normal checks and manual integration of this PR into dev after review.
