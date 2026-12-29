@@ -108,7 +108,7 @@ class Runtime:
         doc = record['document']
         require(doc['state']['in_flight'] is True, 'inactive_attempt')
         guard = self._guard(record)
-        self.actions.bounded(guard).current(copy.deepcopy(self.request), doc['binding']['head_sha'])
+        self.actions.bounded(guard).current(copy.deepcopy(self.request), doc['binding']['head_sha'], mutation=True)
         current = self._record(expected=record['digest'])
         require(current['ack_id'] == record['ack_id'], 'checkpoint_ack_mismatch')
         guard.check()

@@ -1,11 +1,10 @@
 import copy
 import importlib.util
 import json
-import subprocess
 import tempfile
 import unittest
-from unittest import mock
 from pathlib import Path
+from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parents[1] / "pullfrog_dev_auto_merge.py"
 SPEC = importlib.util.spec_from_file_location("pullfrog_dev_auto_merge", SCRIPT)
@@ -24,6 +23,10 @@ COORDINATOR_TEST_SPEC.loader.exec_module(COORDINATOR_TEST)
 BASE_SHA = "1" * 40
 HEAD_SHA = "2" * 40
 MERGE_SHA = "3" * 40
+POLICY = MODULE.review_contract.trusted_author_policy.load_policy(
+    "fr-meyer/agent-toolkit"
+)
+POLICY_DIGEST = MODULE.review_contract.trusted_author_policy.policy_digest(POLICY)
 
 
 def check_run(
@@ -59,6 +62,11 @@ def review_identity(base_ref="dev"):
         "head_ref": "feat/pullfrog-write-capable-loop",
         "head_sha": HEAD_SHA,
         "head_repository_slug": "fr-meyer/agent-toolkit",
+        "author_login": "fr-meyer",
+        "author_account_id": 26621962,
+        "author_type": "User",
+        "trusted_author_policy_schema": POLICY["schema"],
+        "trusted_author_policy_digest": POLICY_DIGEST,
     }
 
 
@@ -101,135 +109,16 @@ def clean_review_contract(base_ref="dev"):
 
 
 def clean_receipt():
-    repository = {
-        "slug": "fr-meyer/agent-toolkit",
-        "pr_number": 95,
-        "base_ref": "dev",
-        "base_sha": BASE_SHA,
-        "head_ref": "feat/pullfrog-write-capable-loop",
-        "head_sha": HEAD_SHA,
-        "head_repository_slug": "fr-meyer/agent-toolkit",
-    }
-    observed = {
-        name: {"status": "success", "head_sha": HEAD_SHA}
-        for name in MODULE.REQUIRED_CHECKS
-    }
-    contract = clean_review_contract()
-    check_details = {
-        "pullfrog": {
-            "name": "pullfrog",
-            "app_slug": "pullfrog",
-            "status": "success",
-            "head_sha": HEAD_SHA,
-            "check_run_id": 101,
-            "check_suite_id": 900,
-        },
-        "pullfrog_approval": {
-            "name": "pullfrog-approval",
-            "app_slug": "pullfrog",
-            "status": "success",
-            "head_sha": HEAD_SHA,
-            "check_run_id": 102,
-            "check_suite_id": 900,
-        },
-        "pullfrog_review_gate": {
-            "name": MODULE.review_contract.GATE_NAME,
-            "app_slug": MODULE.review_contract.GATE_APP,
-            "status": "success",
-            "head_sha": HEAD_SHA,
-            "check_run_id": 105,
-            "check_suite_id": 903,
-            "external_id": contract["gate"]["external_id"],
-            "evidence_profile": contract["evidence_profile"],
-            "evidence_digest": contract["evidence_digest"],
-        },
-        "ci": [
-            {
-                "name": "dogfood / Provider-free PR automation contract",
-                "app_slug": "github-actions",
-                "status": "success",
-                "head_sha": HEAD_SHA,
-                "check_run_id": 103,
-                "check_suite_id": 901,
-            }
-        ],
-        "speculoos": [
-            {
-                "name": "speculoos",
-                "app_slug": "github-actions",
-                "status": "success",
-                "head_sha": HEAD_SHA,
-                "check_run_id": 104,
-                "check_suite_id": 902,
-            }
-        ],
-    }
-    changed_paths = ["scripts/example.py"]
-    return {
-        "schema": MODULE.COORDINATOR_SCHEMA,
-        "mode": "dry-run",
-        "status": "clean",
-        "would_action": "complete",
-        "executed_action": "none",
-        "coordinator_blockers": [],
-        "mutation": {
-            "enabled": False,
-            "attempted": False,
-            "repository_write": False,
-            "provider_invocation": False,
-            "approval": False,
-            "merge": False,
-            "rerun": False,
-            "release": False,
-            "deployment": False,
-            "settings_change": False,
-            "branch_deletion": False,
-        },
-        "identity": {
-            "repository_slug": repository["slug"],
-            "pr_number": repository["pr_number"],
-            "base_ref": repository["base_ref"],
-            "base_sha": repository["base_sha"],
-            "head_ref": repository["head_ref"],
-            "head_sha": repository["head_sha"],
-            "head_repository_slug": repository["head_repository_slug"],
-            "event_head_sha": repository["head_sha"],
-        },
-        "collection": {
-            "changed_paths_count": len(changed_paths),
-            "changed_paths_digest": MODULE._digest(changed_paths),
-        },
-        "checks": check_details,
-        "review_contract": contract,
-        "destination_guard": {
-            "status": "allowed",
-            "blockers": [],
-            "destination": {
-                "repository_slug": repository["slug"],
-                "ref": repository["head_ref"],
-                "sha": repository["head_sha"],
-                "attempt": 1,
-            },
-        },
-        "cycle_decision": {
-            "schema": MODULE.cycle_contract.DECISION_SCHEMA,
-            "status": "clean",
-            "action": "complete",
-            "blockers": [],
-            "repository": repository,
-            "event": {"head_sha": HEAD_SHA},
-            "review": {
-                "head_sha": HEAD_SHA,
-                "finding_count": 0,
-                "review_id": "700",
-            },
-            "evidence": {
-                "required_checks": sorted(MODULE.REQUIRED_CHECKS),
-                "missing_checks": [],
-                "observed_checks": observed,
-            },
-        },
-    }
+    snapshot = COORDINATOR_TEST.base_snapshot()
+    for name in ("expected_pull_request", "observed_pull_request"):
+        snapshot[name]["number"] = 95
+        snapshot[name]["head"]["ref"] = "feat/pullfrog-write-capable-loop"
+    snapshot["files"] = [{"filename": "scripts/example.py"}]
+    COORDINATOR_TEST.add_matching_gate(snapshot)
+    receipt = COORDINATOR_TEST.MODULE.evaluate_snapshot(snapshot)
+    if receipt.get("status") != "clean":
+        raise AssertionError(receipt)
+    return receipt
 
 
 def receipt_for_paths(paths):
@@ -245,12 +134,14 @@ def receipt_for_paths(paths):
 def review_only_receipt():
     receipt = clean_receipt()
     identity = review_identity()
+    reviews = exact_head_reviews()
+    reviews[0]["id"] = 601
     contract = MODULE.review_contract.evaluate_contract(
         {
             "schema": MODULE.review_contract.SNAPSHOT_SCHEMA,
             "expected_identity": identity,
             "observed_identity": identity,
-            "reviews": exact_head_reviews(),
+            "reviews": reviews,
             "review_comments": [],
             "review_threads": [],
             "check_runs": [],
@@ -294,7 +185,17 @@ class FakeClient:
             "state": "open",
             "draft": False,
             "title": "Guarded Pullfrog loop",
-            "base": {"ref": "dev", "sha": BASE_SHA},
+            "user": {
+                "id": 26621962,
+                "login": "fr-meyer",
+                "type": "User",
+                "node_id": "MDQ6VXNlcjI2NjIxOTYy",
+            },
+            "base": {
+                "ref": "dev",
+                "sha": BASE_SHA,
+                "repo": {"full_name": "fr-meyer/agent-toolkit"},
+            },
             "head": {
                 "ref": "feat/pullfrog-write-capable-loop",
                 "sha": HEAD_SHA,
@@ -317,7 +218,7 @@ class FakeClient:
             ),
             check_run(
                 103,
-                "dogfood / Provider-free PR automation contract",
+                "ci-required",
                 "github-actions",
                 suite_id=901,
             ),
@@ -392,6 +293,61 @@ class PullfrogDevAutoMergeTests(unittest.TestCase):
         with self.assertRaises(MODULE.AutoMergeError) as raised:
             function(*args, **kwargs)
         self.assertEqual(raised.exception.code, code)
+
+    def assert_legacy_disabled(self, client, receipt):
+        self.assert_code(
+            "legacy_merge_controller_disabled",
+            MODULE.merge_clean_pr,
+            client,
+            receipt,
+            expected_head_sha=HEAD_SHA,
+        )
+        self.assertEqual(client.push_calls, [])
+        self.assertEqual(client.dispatch_calls, [])
+
+    def test_authority_or_manual_policy_hold_blocks_before_live_reads(self):
+        for section, field, value in (
+            ("authority_decision", "trusted_author", False),
+            ("authority_decision", "mutation_authorized", False),
+            ("policy_decision", "mutation_authorized", False),
+            ("policy_decision", "merge_allowed", False),
+            ("policy_decision", "manual_governance_required", True),
+        ):
+            with self.subTest(section=section, field=field):
+                receipt = clean_receipt()
+                receipt[section][field] = value
+                client = FakeClient()
+                with mock.patch.object(client, "get") as get:
+                    self.assert_code(
+                        "invalid_clean_decision", MODULE.merge_clean_pr,
+                        client, receipt, expected_head_sha=HEAD_SHA,
+                    )
+                get.assert_not_called()
+                self.assertEqual(client.push_calls, [])
+                self.assertEqual(client.dispatch_calls, [])
+
+    def test_author_drift_on_final_read_blocks_before_legacy_transport(self):
+        client = FakeClient()
+        original = client.get
+        reads = 0
+
+        def read(path):
+            nonlocal reads
+            result = original(path)
+            if path.endswith("/pulls/95"):
+                reads += 1
+                if reads == 2:
+                    result["user"]["id"] += 1
+            return result
+
+        with mock.patch.object(client, "get", side_effect=read):
+            self.assert_code(
+                "live_pull_request_drift", MODULE.merge_clean_pr,
+                client, clean_receipt(), expected_head_sha=HEAD_SHA,
+            )
+        self.assertEqual(reads, 2)
+        self.assertEqual(client.push_calls, [])
+        self.assertEqual(client.dispatch_calls, [])
 
     def test_unmodified_coordinator_receipt_passes_validation_and_fresh_evidence(self):
         snapshot = COORDINATOR_TEST.base_snapshot()
@@ -474,17 +430,13 @@ class PullfrogDevAutoMergeTests(unittest.TestCase):
         self.assertEqual(fresh["pullfrog_review_gate_id"], 999)
         self.assertEqual(fresh["check_run_ids"]["ci"], [102])
 
-    def test_clean_exact_head_dev_pr_merges_once(self):
+    def test_clean_exact_head_dev_pr_cannot_use_legacy_controller(self):
         client = FakeClient()
-        # Historical admission case is retained; legacy mutation is now disabled.
-        with self.assertRaises(MODULE.AutoMergeError) as blocked:
-            MODULE.merge_clean_pr(client, clean_receipt(), expected_head_sha=HEAD_SHA)
-        self.assertEqual(blocked.exception.code, "legacy_merge_controller_disabled")
-        self.assertEqual(client.push_calls, [])
-        self.assertEqual(client.dispatch_calls, [])
+        self.assert_legacy_disabled(client, clean_receipt())
 
-    def test_clean_review_only_gate_merges_without_raw_pullfrog_checks(self):
+    def test_clean_review_only_gate_cannot_enable_legacy_merge(self):
         client = FakeClient()
+        client.reviews[0]["id"] = 601
         client.check_runs = [
             item
             for item in client.check_runs
@@ -497,22 +449,24 @@ class PullfrogDevAutoMergeTests(unittest.TestCase):
             if item["name"] == MODULE.review_contract.GATE_NAME
         )
         gate["external_id"] = receipt["review_contract"]["gate"]["external_id"]
-        # Historical admission case is retained; legacy mutation is now disabled.
-        with self.assertRaises(MODULE.AutoMergeError) as blocked:
-            MODULE.merge_clean_pr(client, receipt, expected_head_sha=HEAD_SHA)
-        self.assertEqual(blocked.exception.code, "legacy_merge_controller_disabled")
-        self.assertEqual(client.push_calls, [])
-        self.assertEqual(client.dispatch_calls, [])
+        self.assertEqual(
+            receipt["review_contract"]["evidence_profile"],
+            MODULE.review_contract.REVIEW_ONLY_EVIDENCE_PROFILE,
+        )
+        self.assert_legacy_disabled(client, receipt)
 
-    def test_clean_exact_head_non_stable_base_is_eligible(self):
+    def test_non_review_target_base_is_ineligible(self):
         client = FakeClient()
         receipt = retarget_base(clean_receipt(), client, "staging")
-        # Historical admission case is retained; legacy mutation is now disabled.
-        with self.assertRaises(MODULE.AutoMergeError) as blocked:
-            MODULE.merge_clean_pr(client, receipt, expected_head_sha=HEAD_SHA)
-        self.assertEqual(blocked.exception.code, "legacy_merge_controller_disabled")
-        self.assertEqual(client.push_calls, [])
-        self.assertEqual(client.dispatch_calls, [])
+        self.assert_code(
+            "ineligible_identity",
+            MODULE.merge_clean_pr,
+            client,
+            receipt,
+            expected_head_sha=HEAD_SHA,
+        )
+        self.assertEqual(client.refs["dev"], BASE_SHA)
+        self.assertEqual(client.refs["staging"], BASE_SHA)
 
     def test_main_and_master_bases_fail_closed(self):
         for base in ("main", "master"):
@@ -560,6 +514,10 @@ class PullfrogDevAutoMergeTests(unittest.TestCase):
             ("review_id", 701),
             ("unresolved_threads", 1),
             ("base_sha", "4" * 40),
+            ("author_account_id", 285669409),
+            ("author_login", "mergeguez[bot]"),
+            ("author_type", "Bot"),
+            ("trusted_author_policy_digest", "9" * 64),
             ("evidence_digest", "4" * 64),
         )
         for field, value in variants:
@@ -603,6 +561,9 @@ class PullfrogDevAutoMergeTests(unittest.TestCase):
             ("base", "sha", "5" * 40),
             ("base", "ref", "main"),
             ("head", "ref", "release/v1"),
+            ("user", "id", 285669409),
+            ("user", "login", "mergeguez[bot]"),
+            ("user", "type", "Bot"),
         )
         for section, key, value in variants:
             with self.subTest(section=section, key=key):
@@ -616,6 +577,27 @@ class PullfrogDevAutoMergeTests(unittest.TestCase):
                     expected_head_sha=HEAD_SHA,
                 )
                 self.assertEqual(client.push_calls, [])
+
+    def test_live_trusted_author_policy_drift_fails_closed(self):
+        client = FakeClient()
+        receipt = clean_receipt()
+        changed_policy = copy.deepcopy(POLICY)
+        changed_policy["trusted_authors"].append(
+            {"account_id": 999999999, "login": "other-user", "type": "User"}
+        )
+        with mock.patch.object(
+            MODULE.review_contract.trusted_author_policy,
+            "load_policy",
+            return_value=changed_policy,
+        ):
+            self.assert_code(
+                "live_pull_request_drift",
+                MODULE.merge_clean_pr,
+                client,
+                receipt,
+                expected_head_sha=HEAD_SHA,
+            )
+        self.assertEqual(client.push_calls, [])
 
     def test_human_changes_requested_blocks_merge(self):
         client = FakeClient()
@@ -639,69 +621,55 @@ class PullfrogDevAutoMergeTests(unittest.TestCase):
                 {"state": "APPROVED", "user": {"login": "human-reviewer"}},
             ]
         )
-        # Historical admission case is retained; legacy mutation is now disabled.
-        with self.assertRaises(MODULE.AutoMergeError) as blocked:
-            MODULE.merge_clean_pr(client, clean_receipt(), expected_head_sha=HEAD_SHA)
-        self.assertEqual(blocked.exception.code, "legacy_merge_controller_disabled")
+        self.assert_legacy_disabled(client, clean_receipt())
+
+    def test_expected_head_is_required_even_when_legacy_controller_is_disabled(self):
+        client = FakeClient()
+        self.assert_code(
+            "expected_head_mismatch",
+            MODULE.merge_clean_pr,
+            client,
+            clean_receipt(),
+            expected_head_sha="4" * 40,
+        )
+        client.merge_result = {"merged": False, "message": "blocked"}
+        self.assert_code(
+            "legacy_merge_controller_disabled",
+            MODULE.merge_clean_pr,
+            client,
+            clean_receipt(),
+            expected_head_sha=HEAD_SHA,
+        )
         self.assertEqual(client.push_calls, [])
         self.assertEqual(client.dispatch_calls, [])
 
-    def test_expected_head_and_merge_confirmation_are_required(self):
-            client = FakeClient()
-            self.assert_code(
-                "expected_head_mismatch",
-                MODULE.merge_clean_pr,
-                client,
-                clean_receipt(),
-                expected_head_sha="4" * 40,
-            )
-            client.merge_result = {"merged": False, "message": "blocked"}
-            self.assert_code(
-                "legacy_merge_controller_disabled",
-                MODULE.merge_clean_pr,
-                client,
-                clean_receipt(),
-                expected_head_sha=HEAD_SHA,
-            )
-
-    def test_replays_dev_push_automation_suppressed_by_github_token_merge(self):
+    def test_disabled_legacy_controller_cannot_replay_dev_push_automation(self):
         client = FakeClient()
         paths = ["scripts/github/cross_repo_workflow_updater.py"]
         client.files = [{"filename": path} for path in paths]
-        # Historical admission case is retained; legacy mutation is now disabled.
-        with self.assertRaises(MODULE.AutoMergeError) as blocked:
-            MODULE.merge_clean_pr(
-                        client, receipt_for_paths(paths), expected_head_sha=HEAD_SHA
-                    )
-        self.assertEqual(blocked.exception.code, "legacy_merge_controller_disabled")
-        self.assertEqual(client.push_calls, [])
-        self.assertEqual(client.dispatch_calls, [])
+        self.assert_legacy_disabled(client, receipt_for_paths(paths))
 
-    def test_non_dev_merge_does_not_replay_dev_push_automation(self):
+    def test_non_review_target_base_never_merges_or_replays_automation(self):
         client = FakeClient()
         paths = ["scripts/github/cross_repo_workflow_updater.py"]
         client.files = [{"filename": path} for path in paths]
         receipt = retarget_base(receipt_for_paths(paths), client, "staging")
-        # Historical admission case is retained; legacy mutation is now disabled.
-        with self.assertRaises(MODULE.AutoMergeError) as blocked:
-            MODULE.merge_clean_pr(client, receipt, expected_head_sha=HEAD_SHA)
-        self.assertEqual(blocked.exception.code, "legacy_merge_controller_disabled")
+        self.assert_code(
+            "ineligible_identity",
+            MODULE.merge_clean_pr,
+            client,
+            receipt,
+            expected_head_sha=HEAD_SHA,
+        )
         self.assertEqual(client.push_calls, [])
         self.assertEqual(client.dispatch_calls, [])
 
-    def test_downstream_dispatch_failure_is_durable_after_confirmed_merge(self):
+    def test_disabled_controller_never_reaches_failing_downstream_dispatch(self):
         client = FakeClient()
         paths = ["scripts/github/cross_repo_workflow_updater.py"]
         client.files = [{"filename": path} for path in paths]
         client.dispatch_failure = True
-        # Historical admission case is retained; legacy mutation is now disabled.
-        with self.assertRaises(MODULE.AutoMergeError) as blocked:
-            MODULE.merge_clean_pr(
-                        client, receipt_for_paths(paths), expected_head_sha=HEAD_SHA
-                    )
-        self.assertEqual(blocked.exception.code, "legacy_merge_controller_disabled")
-        self.assertEqual(client.push_calls, [])
-        self.assertEqual(client.dispatch_calls, [])
+        self.assert_legacy_disabled(client, receipt_for_paths(paths))
 
     def test_newer_same_head_failed_or_pending_check_supersedes_clean_receipt(self):
         for status in ("failure", "pending"):
@@ -902,38 +870,24 @@ class PullfrogDevAutoMergeTests(unittest.TestCase):
             value.pr["base"] = {"ref": "main", "sha": stable_before}
 
         client.before_push = retarget_after_final_get
-        # Historical admission case is retained; legacy mutation is now disabled.
-        with self.assertRaises(MODULE.AutoMergeError) as blocked:
-            MODULE.merge_clean_pr(
-                        client, clean_receipt(), expected_head_sha=HEAD_SHA
-                    )
-        self.assertEqual(blocked.exception.code, "legacy_merge_controller_disabled")
-        self.assertEqual(client.push_calls, [])
-        self.assertEqual(client.dispatch_calls, [])
+        self.assert_legacy_disabled(client, clean_receipt())
+        self.assertEqual(client.refs["main"], stable_before)
 
-    def test_base_advance_during_push_fails_exact_base_compare_and_swap(self):
-            client = FakeClient()
-            advanced = "4" * 40
+    def test_legacy_controller_does_not_reach_a_racing_push(self):
+        client = FakeClient()
+        def advance_base(value):
+            value.refs["dev"] = "4" * 40
+        client.before_push = advance_base
+        self.assert_legacy_disabled(client, clean_receipt())
+        self.assertEqual(client.refs["dev"], BASE_SHA)
 
-            def advance_base(value):
-                value.refs["dev"] = advanced
-
-            client.before_push = advance_base
-            self.assert_code(
-                "legacy_merge_controller_disabled",
-                MODULE.merge_clean_pr,
-                client,
-                clean_receipt(),
-                expected_head_sha=HEAD_SHA,
-            )
-            self.assertEqual(client.refs["dev"], BASE_SHA)
-
-    def test_real_receive_pack_enforces_exact_old_oid_and_builds_two_parent_merge(self):
+    def test_legacy_transport_rejects_before_git_or_api_operations(self):
         # Real server transport coverage moved to the atomic engine; this entry cannot submit.
         client = MODULE.GitHubMergeClient("https://api.github.com", "FAKE_OFFLINE_TOKEN", "fr-meyer/agent-toolkit")
-        with mock.patch.object(client, "_git") as git_call:
+        with mock.patch.object(client, "_git") as git_call, mock.patch.object(client, "get") as get:
             self.assert_code("legacy_merge_transport_disabled", client.push_exact_merge, review_identity(), "Legacy")
         git_call.assert_not_called()
+        get.assert_not_called()
 
 
 class LegacyCliDisabledTests(unittest.TestCase):

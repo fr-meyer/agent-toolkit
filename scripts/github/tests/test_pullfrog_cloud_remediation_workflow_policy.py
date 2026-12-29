@@ -82,21 +82,26 @@ class PullfrogCloudRemediationWorkflowPolicyTests(unittest.TestCase):
         self.assertIn("  cancel-in-progress: false", self.template)
         self.assertIn("timeout-minutes: 25", self.template)
 
-    def test_provider_publish_and_auto_merge_permissions_are_separated(self):
+    def test_provider_and_publisher_permissions_are_separated(self):
         self.assertEqual(top_level_section(self.template, "permissions"), "  contents: read\n")
-        self.assertEqual(self.template.count("      id-token: write\n"), 2)
+        self.assertEqual(self.template.count("      id-token: write\n"), 3)
         remediate = self.template.split("  remediate:\n", 1)[1].split("  validate:\n", 1)[0]
         validate = self.template.split("  validate:\n", 1)[1].split("  publish:\n", 1)[0]
         publish = self.template.split("  publish:\n", 1)[1].split("  rereview:\n", 1)[0]
-        rereview = self.template.split("  rereview:\n", 1)[1].split("  validate_rereview:\n", 1)[0]
+        rereview = self.template.split("  rereview:\n", 1)[1].split(
+            "  publish_rereview:\n", 1
+        )[0]
+        publish_rereview = self.template.split("  publish_rereview:\n", 1)[1].split(
+            "  validate_rereview:\n", 1
+        )[0]
         validate_rereview = self.template.split("  validate_rereview:\n", 1)[1].split("  reconcile_threads:\n", 1)[0]
         reconcile = self.template.split("  reconcile_threads:\n", 1)[1].split("  rereview_gate:\n", 1)[0]
-        rereview_gate = self.template.split("  rereview_gate:\n", 1)[1].split("  auto_merge_eligible:\n", 1)[0]
-        auto_merge = self.template.split("  auto_merge_eligible:\n", 1)[1]
+        rereview_gate = self.template.split("  rereview_gate:\n", 1)[1]
         self.assertIn("      id-token: write\n", remediate)
         self.assertIn("      contents: read\n", remediate)
         self.assertNotIn("contents: write", remediate)
         self.assertIn("          GH_TOKEN: ${{ github.token }}\n", remediate)
+        self.assertIn("          PULLFROG_FORCE_LOCAL_CLI: '1'\n", remediate)
         self.assertIn("      contents: read\n", validate)
         self.assertNotIn("id-token: write", validate)
         self.assertNotIn("contents: write", validate)
@@ -106,6 +111,20 @@ class PullfrogCloudRemediationWorkflowPolicyTests(unittest.TestCase):
         self.assertIn("      checks: read\n", rereview)
         self.assertNotIn("contents: write", rereview)
         self.assertNotIn("checks: write", rereview)
+        self.assertIn("          GH_TOKEN: ${{ github.token }}\n", rereview)
+        self.assertIn("          PULLFROG_FORCE_LOCAL_CLI: '1'\n", rereview)
+        self.assertNotIn("steps.review_token.outputs.credential", rereview)
+        self.assertNotIn("mint-review-token", rereview)
+        self.assertIn("      id-token: write\n", publish_rereview)
+        self.assertIn("mint-review-token", publish_rereview)
+        self.assertIn("publish-review-draft", publish_rereview)
+        self.assertIn(
+            "--identity-preflight artifacts/pullfrog-rereview/publisher-preflight.json",
+            publish_rereview,
+        )
+        self.assertIn("revoke-review-token", publish_rereview)
+        self.assertNotIn("pullfrog/pullfrog@", publish_rereview)
+        self.assertNotIn("contents: write", publish_rereview)
         self.assertIn("      checks: read\n", validate_rereview)
         self.assertIn("      pull-requests: read\n", validate_rereview)
         self.assertNotIn("id-token: write", validate_rereview)
@@ -124,11 +143,7 @@ class PullfrogCloudRemediationWorkflowPolicyTests(unittest.TestCase):
         self.assertIn(
             "token: ${{ secrets.PULLFROG_REMEDIATION_PUBLISH_TOKEN }}", publish
         )
-        self.assertIn("      contents: write\n", auto_merge)
-        self.assertIn("      pull-requests: write\n", auto_merge)
-        self.assertIn("      actions: write\n", auto_merge)
-        self.assertNotIn("id-token: write", auto_merge)
-        self.assertNotIn("PULLFROG_REMEDIATION_PUBLISH_TOKEN", auto_merge)
+        self.assertNotIn("contents: write", self.template)
         self.assertNotIn("PULLFROG_REMEDIATION_PUBLISH_TOKEN", remediate)
         self.assertNotIn("PULLFROG_REMEDIATION_PUBLISH_TOKEN", validate)
 
@@ -138,16 +153,26 @@ class PullfrogCloudRemediationWorkflowPolicyTests(unittest.TestCase):
             self.template,
         )
         remediate = self.template.split("  remediate:\n", 1)[1].split("  validate:\n", 1)[0]
-        rereview = self.template.split("  rereview:\n", 1)[1].split("  validate_rereview:\n", 1)[0]
+        rereview = self.template.split("  rereview:\n", 1)[1].split(
+            "  publish_rereview:\n", 1
+        )[0]
+        publish_rereview = self.template.split("  publish_rereview:\n", 1)[1].split(
+            "  validate_rereview:\n", 1
+        )[0]
         reconcile = self.template.split("  reconcile_threads:\n", 1)[1].split("  rereview_gate:\n", 1)[0]
         self.assertEqual(remediate.count("pullfrog/pullfrog@"), 1)
         self.assertEqual(rereview.count("pullfrog/pullfrog@"), 1)
+        self.assertNotIn("pullfrog/pullfrog@", publish_rereview)
         self.assertNotIn("pullfrog/pullfrog@", reconcile)
         self.assertEqual(self.template.count("pullfrog/pullfrog@"), 2)
         self.assertIn("          push: disabled\n", self.template)
         self.assertIn("          shell: restricted\n", self.template)
         self.assertIn("          progress_comments: disabled\n", self.template)
         self.assertIn("          GH_TOKEN: ${{ github.token }}\n", self.template)
+        self.assertEqual(
+            self.template.count("          PULLFROG_FORCE_LOCAL_CLI: '1'\n"),
+            2,
+        )
         self.assertIn("output_schema:", self.template)
         self.assertIn("build-payload", self.template)
         self.assertIn("          prompt: ${{ steps.dispatch.outputs.payload }}\n", self.template)
@@ -177,6 +202,9 @@ class PullfrogCloudRemediationWorkflowPolicyTests(unittest.TestCase):
     def test_published_fix_gets_one_scoped_exact_head_sol_rereview_and_gate(self):
         publish = self.template.split("  publish:\n", 1)[1].split("  rereview:\n", 1)[0]
         rereview = self.template.split("  rereview:\n", 1)[1].split(
+            "  publish_rereview:\n", 1
+        )[0]
+        publish_rereview = self.template.split("  publish_rereview:\n", 1)[1].split(
             "  validate_rereview:\n", 1
         )[0]
         validate_rereview = self.template.split("  validate_rereview:\n", 1)[1].split(
@@ -185,24 +213,31 @@ class PullfrogCloudRemediationWorkflowPolicyTests(unittest.TestCase):
         reconcile = self.template.split("  reconcile_threads:\n", 1)[1].split(
             "  rereview_gate:\n", 1
         )[0]
-        gate = self.template.split("  rereview_gate:\n", 1)[1].split(
-            "  auto_merge_eligible:\n", 1
-        )[0]
+        gate = self.template.split("  rereview_gate:\n", 1)[1]
         self.assertIn("result_head_sha: ${{ steps.terminal.outputs.result_head_sha }}", publish)
         self.assertIn("github.run_attempt == 1", rereview)
         self.assertIn("needs.publish.outputs.result_head_sha", rereview)
         self.assertIn("needs.evaluate.outputs.base_sha", rereview)
-        self.assertIn("Mint least-privilege Pullfrog re-review token", rereview)
-        self.assertIn("mint-review-token", rereview)
-        self.assertIn("Revoke least-privilege Pullfrog re-review token", rereview)
-        self.assertIn("revoke-review-token", rereview)
+        self.assertNotIn("review_token", rereview)
+        self.assertIn("Mint least-privilege Pullfrog re-review token", publish_rereview)
+        self.assertIn("mint-review-token", publish_rereview)
+        self.assertIn("Revoke least-privilege Pullfrog re-review token", publish_rereview)
+        self.assertIn("revoke-review-token", publish_rereview)
+        self.assertIn("publish-review-draft", publish_rereview)
         self.assertNotIn("verify-rereview-result", rereview)
         self.assertIn("          model: openai/gpt-sol\n", rereview)
         self.assertIn("          effort: xhigh\n", rereview)
         self.assertIn("          push: disabled\n", rereview)
         self.assertIn("          shell: restricted\n", rereview)
-        self.assertIn("pullfrog-exact-head-rereview-result.v1", rereview)
-        self.assertIn("pullfrog-exact-head-rereview-raw-${{ github.run_id }}", rereview)
+        self.assertIn("pullfrog-review-draft.v1", rereview)
+        self.assertIn("pullfrog-exact-head-rereview-result.v1", publish_rereview)
+        self.assertIn(
+            "pullfrog-exact-head-rereview-provider-${{ github.run_id }}", rereview
+        )
+        self.assertIn(
+            "pullfrog-exact-head-rereview-raw-${{ github.run_id }}",
+            publish_rereview,
+        )
         self.assertNotIn("openai/gpt-astra", rereview)
         self.assertIn("verify-rereview-result", validate_rereview)
         self.assertIn("github.run_attempt > 1", validate_rereview)
@@ -237,8 +272,17 @@ class PullfrogCloudRemediationWorkflowPolicyTests(unittest.TestCase):
         validate = self.template.split("  validate:\n", 1)[1].split("  publish:\n", 1)[0]
         self.assertNotIn("Checkout trusted coordinator source", remediate)
         self.assertNotIn("scripts/github/pullfrog_cloud_remediation.py", remediate)
+        self.assertIn("pullfrog_trusted_author_policy.json", remediate)
+        self.assertIn('"author_account_id": pull["user"]["id"]', remediate)
+        self.assertIn('"trusted_author_policy_digest": policy_digest', remediate)
+        self.assertIn('pull.get("draft") is not False', remediate)
+        self.assertIn("observed != expected", remediate)
+        self.assertIn("github_response_too_large", remediate)
         self.assertIn("Capture untrusted provider output", remediate)
         self.assertIn("Persist untrusted provider bundle", remediate)
+        self.assertIn('"pullfrog-remediation-action-result.v2"', remediate)
+        self.assertIn('"identity_digest"', remediate)
+        self.assertNotIn('"pullfrog-remediation-action-result.v1"', remediate)
         self.assertIn("Checkout fresh trusted coordinator source", validate)
         self.assertIn("Checkout fresh exact source for validation", validate)
         self.assertIn("validate-candidate", validate)
@@ -266,7 +310,7 @@ class PullfrogCloudRemediationWorkflowPolicyTests(unittest.TestCase):
     def test_claim_precedes_provider_and_terminal_receipt_follows_publish(self):
         claim_upload = self.template.index("Persist claim before provider invocation")
         dispatch_upload = self.template.index("Persist transient sealed dispatch")
-        provider = self.template.index("Run Pullfrog without remote write authority")
+        provider = self.template.index("Run Pullfrog without remote GitHub write authority")
         validator = self.template.index("Re-read exact head and seal trusted candidate")
         publish = self.template.index("Push one fast-forward commit to the exact PR branch")
         terminal = self.template.index("Persist terminal receipt")
@@ -315,7 +359,7 @@ class PullfrogCloudRemediationWorkflowPolicyTests(unittest.TestCase):
     def test_failure_paths_always_emit_terminal_evidence_before_failing_closed(self):
         remediate = self.template.split("  remediate:\n", 1)[1].split("  validate:\n", 1)[0]
         validate = self.template.split("  validate:\n", 1)[1].split("  publish:\n", 1)[0]
-        publish = self.template.split("  publish:\n", 1)[1].split("  auto_merge_eligible:\n", 1)[0]
+        publish = self.template.split("  publish:\n", 1)[1].split("  rereview:\n", 1)[0]
         self.assertIn("        if: always()\n", remediate)
         self.assertIn("Persist untrusted provider bundle", remediate)
         self.assertIn("        continue-on-error: true\n", validate)
@@ -353,7 +397,7 @@ class PullfrogCloudRemediationWorkflowPolicyTests(unittest.TestCase):
         )
 
     def test_publisher_push_uses_separate_event_emitting_credential(self):
-        publish = self.template.split("  publish:\n", 1)[1].split("  auto_merge_eligible:\n", 1)[0]
+        publish = self.template.split("  publish:\n", 1)[1].split("  rereview:\n", 1)[0]
         checkout = publish.split(
             "      - name: Checkout exact source with publication credential\n", 1
         )[1].split("\n      - name:", 1)[0]
@@ -366,7 +410,7 @@ class PullfrogCloudRemediationWorkflowPolicyTests(unittest.TestCase):
         self.assertIn("Pullfrog, CI, and Speculoos", checkout)
         self.assertNotIn("github.token", checkout)
 
-    def test_custom_auto_merge_is_exact_head_and_main_master_remain_blocked(self):
+    def test_legacy_merge_job_absent_and_stable_refs_remain_blocked(self):
         for forbidden in [
             "gh pr merge",
             "enablePullRequestAutoMerge",
@@ -377,26 +421,17 @@ class PullfrogCloudRemediationWorkflowPolicyTests(unittest.TestCase):
             "repository_dispatches",
         ]:
             self.assertNotIn(forbidden, self.template)
-        auto_merge = self.template.split("  auto_merge_eligible:\n", 1)[1]
-        self.assertIn(
-            "name: Auto-merge clean exact-head PR to eligible non-stable base",
-            auto_merge,
-        )
-        self.assertIn("needs.evaluate.outputs.reason == 'clean'", auto_merge)
-        self.assertIn("scripts/github/pullfrog_dev_auto_merge.py", auto_merge)
-        self.assertIn("      checks: read\n", auto_merge)
-        self.assertIn(
-            '--expected-head-sha "${{ needs.evaluate.outputs.source_head_sha }}"',
-            auto_merge,
-        )
-        self.assertIn("GITHUB_TOKEN: ${{ github.token }}", auto_merge)
+        self.assertNotIn("auto_merge_eligible:", self.template)
+        self.assertNotIn("pullfrog_dev_auto_merge.py", self.template)
+        self.assertNotIn("pullfrog_atomic_merge.py", self.template)
         script = (REPO_ROOT / "scripts/github/pullfrog_dev_auto_merge.py").read_text(
             encoding="utf-8"
         )
         self.assertIn('FORBIDDEN_BASE_REFS = frozenset({"main", "master"})', script)
         self.assertNotIn("ALLOWED_BASE_REF", script)
         self.assertIn('DEV_AUTOMATION_REF = "dev"', script)
-        self.assertIn('base_ref in FORBIDDEN_BASE_REFS', script)
+        self.assertIn('identity["base_ref"] in FORBIDDEN_BASE_REFS', script)
+        self.assertIn('observed["base_ref"] in FORBIDDEN_BASE_REFS', script)
         self.assertIn('identity["base_ref"] != DEV_AUTOMATION_REF', script)
         self.assertIn("def push_exact_merge", script)
         self.assertIn('raise AutoMergeError("legacy_merge_transport_disabled")', script)

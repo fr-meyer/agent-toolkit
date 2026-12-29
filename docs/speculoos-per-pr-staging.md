@@ -7,9 +7,8 @@ publication packet. A separate draft canary uses its own packet under
 legacy check therefore reports a packet mismatch for that canary; its failure
 must not be reinterpreted as approval.
 
-This change stages the `speculoos_per_pr_contract.py` previously merged on
-`main`, with NUL-delimited changed paths and literal committed-blob lookups,
-on the `dev` line.
+`speculoos_per_pr_contract.py` uses NUL-delimited changed paths and literal
+committed-blob lookups.
 Its `per-pr` mode selects exactly one newly added task packet on
 the PR, requires a same-repository head and matching changed-file inventory,
 and rejects changes to governed workflow or policy paths. Its `manifest` mode
@@ -18,17 +17,22 @@ the candidate checkout's existing `speculoos.yml` source-to-live mapping.
 Invalid UTF-8 input
 returns a blocked report.
 
-The staged script has no workflow on `dev` invoking it. In `per-pr` mode it
-requires a separate `--trusted-repo` checkout and
-`--expected-trusted-sha`, rejects a candidate checkout as the trusted source,
-and checks that the trusted checkout is at that exact SHA. The future trusted
-workflow must obtain the SHA independently from GitHub's default-branch
-metadata; a caller-controlled SHA does not establish trust. The mode also
-rejects `main` and `master` as bases.
+## Signed shadow run
 
-The live `speculoos` workflow and `speculoos_pr_contract.py` remain untouched.
-No required check is replaced, no token or App authority is introduced, and
-this script is not a merge admission surface. A later reviewed workflow change
-must independently validate signed, fresh per-PR evidence from a trusted
-default-branch run and preserve the existing check until a replacement has
-passed hosted validation and is enforced by repository policy.
+The owner-only Actions event policy covers only
+`.github/workflows/speculoos-trusted-canary.yml` on `pull_request_target`.
+The workflow accepts only a same-repository `test/speculoos-shadow-*` branch
+targeting `dev`. It checks its own workflow ref and SHA against the public
+remote's current symbolic HEAD on `main` before loading the trusted validator.
+It fetches PR and base Git objects into a separate bare repository. No step
+executes a script from the PR or installs its dependencies.
+
+The validator receives `--trusted-repo` and `--expected-trusted-sha` separately.
+The signing job checks default-branch authority again and signs the binding
+file with GitHub provenance. Check the run, attempt, artifact, all twelve
+contract checks, head, base and trusted revision before accepting shadow
+evidence. An earlier eleven-check report cannot satisfy this contract.
+
+The existing `speculoos` check still governs publication. A signed shadow
+artifact cannot replace that check, publish an App-authenticated check or
+authorize a merge.

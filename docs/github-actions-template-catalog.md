@@ -41,6 +41,7 @@ For exact source-to-target bindings, also consult:
 | Pullfrog review entrypoint | Starter | `templates/starter-workflows/pullfrog.yml` | `.github/workflows/pullfrog.yml` | Bounded, non-pushing Pullfrog entrypoint retained while unattended remediation stays approval-gated |
 | Pullfrog cloud coordinator (dry run) | Starter | `templates/starter-workflows/pullfrog-cloud-coordinator-dry-run.yml` | `.github/workflows/pullfrog-cloud-coordinator-dry-run.yml` | Provider-free exact-head state-machine evaluator with read-only GitHub collection and sanitized receipts |
 | Speculoos PR gate | Starter | `templates/starter-workflows/speculoos.yml` | `.github/workflows/speculoos.yml` | Read-only exact-head Speculoos policy and publication-contract evidence for non-stable PRs |
+| Speculoos Trusted Canary | Starter | `templates/starter-workflows/speculoos-trusted-canary.yml` | `.github/workflows/speculoos-trusted-canary.yml` | Signed shadow evidence for same-repository test branches targeting `dev`. See [the validation procedure](speculoos-per-pr-staging.md). |
 
 ## Asset details
 
@@ -326,7 +327,7 @@ Use this as the repo-local validation entrypoint when the repository-similarity-
 
 ### Notes
 - The entrypoint is intentionally thin.
-- Its ordered base filter includes nested branch names, then excludes `main` and `master`, so every base eligible for repository-owned auto-merge can produce the required CI evidence while stable-branch PRs stay outside automatic merge authority.
+- The ordered filter covers nested feature bases and excludes `main` and `master`. Stable promotions use the checks from the reviewed development revision.
 - Its path filter keeps unrelated repository changes from creating a dogfood run.
 
 ---
@@ -355,7 +356,7 @@ Use this as the repo-local validation entrypoint when the repository-similarity-
 
 ### Notes
 - The target architecture uses Pullfrog as the sole AI reviewer and intended fixer. The committed entrypoint still disables pushes, so this change does not activate remediation.
-- Mergeguez retains the separately approved publication/manual-merge broker role and is not a reviewer in the target architecture. Pullfrog-native auto-merge stays disabled; the remediation workflow's separate exact-head gate may auto-merge eligible feature PRs into any valid base except `main` or `master`, while those stable branches remain human-authorized.
+- Mergeguez retains the separately approved publication and manual merge role. Pullfrog-native auto-merge stays disabled.
 - Repository-side configuration and model access are separate, approval-gated surfaces and are not stored in this public workflow.
 - This standalone entrypoint does not call a reusable workflow, so it needs no reusable-workflow ref diffusion.
 - See `docs/pullfrog-review-only-pilot.md` for historical pilot evidence and `docs/pullfrog-cloud-coordinator.md` for the current automation architecture.
@@ -439,7 +440,7 @@ Use this as the repo-local validation entrypoint when the repository-similarity-
 - validator job: read-only permissions, a fresh trusted controller checkout, and a fresh exact-source checkout; it alone converts the untrusted provider bundle into a canonical digest-bound candidate
 - publisher job: one separately provisioned `PULLFROG_REMEDIATION_PUBLISH_TOKEN`, no provider identity token, and one normal fast-forward push to the exact same-repository PR head; unlike `github.token`, this push emits the PR synchronize event that schedules fresh Pullfrog, CI, and Speculoos evidence
 - gate publisher: built-in token limited to read access plus `checks: write` and `actions: write`; it reconstructs the current exact-head contract and validates the live gate before dispatching the controller with only the exact PR number and expected head SHA, while invalid, in-progress, stale, drifted, or digest-mismatched gates remain non-deliverable
-- auto-merge job: built-in token limited to `actions: write`, `checks: read`, `contents: write`, and `pull-requests: write`, no provider identity or publisher secret, and one normal fast-forward Git receive-pack update of a two-parent merge commit only after refreshing clean app-bound evidence and live base identity; the update command carries the exact reviewed base SHA as its old OID, so the server rejects concurrent base advancement in the same ref-update transaction and concurrent retargeting cannot redirect the literal ref update; only merges into `dev` replay path-matched `dev` push automation that built-in-token events suppress
+- The legacy single-ref merge controller and its push transport are disabled. The remediation workflow has no merge job or contents-write grant. The standalone atomic protocol is limited to `dev` and requires independently qualified custody of both refs. Stable promotion requires a separate owner-authorized PR.
 - the durable claim artifact contains only `claim.json`, while the sealed dispatch is a separate transient artifact; claim, candidate, publish plan, patch, changed paths, source/result heads, and pushed terminal evidence are schema-validated and mutually digest-bound
 - forks, protected/default/base refs, stale or reused heads, workflow/governance paths, malformed history, repeated findings, unchanged output, and no-progress states fail closed
 - no force-push, approval, Pullfrog-native auto-merge, merge into `main` or `master`, release, deployment, settings change, branch deletion, or elevated token

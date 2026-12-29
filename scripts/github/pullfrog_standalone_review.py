@@ -55,6 +55,11 @@ def normalize(request, snapshot, *, current_head_sha=None):
         for field in ("repository_slug", "pr_number", "base_ref", "base_sha", "head_ref"):
             if identity.get(field) != request[field]:
                 blockers.append("request_review_identity_mismatch")
+        # The shared contract can review a fork. Standalone requests bind
+        # both branch repositories to the admitted repository.
+        if any(identity[field] != request["repository_slug"]
+               for field in ("head_repository_slug", "base_repository_slug")):
+            blockers.append("request_review_repository_mismatch")
         if identity["head_sha"] != expected_binding["head_sha"]:
             blockers.append("request_review_head_mismatch")
 

@@ -100,7 +100,8 @@ class RuntimeTests(unittest.TestCase):
         plan = result['output']['worker_plan']
         self.assertIsNotNone(plan, result['output']['decision'])
         self.worker.plan = plan
-        self.worker.candidate.update(plan_digest=plan['plan_digest'], evidence_digest=plan['evidence_digest'])
+        self.worker.candidate.update(binding=plan['binding'], plan_digest=plan['plan_digest'],
+                                     evidence_digest=plan['evidence_digest'])
         self.http.now = self.worker.now
         self.open()
         return result['journal_digest']
@@ -149,6 +150,38 @@ class RuntimeTests(unittest.TestCase):
         self.assertFalse(self.host.publish(expected_digest=digest)['retry_allowed'])
         self.assertEqual(len(self.writes), 1)
 
+    def test_unbound_diagnostic_request_cannot_start_provider(self):
+        self.r.pop('pr_authority_digest')
+        self.open()
+        with self.assertRaisesRegex(contract.ContractError, 'pr_authority_drift'):
+            self.route()
+        self.assertFalse(self.http.events or self.effects)
+
+    def test_untrusted_author_cannot_start_provider(self):
+        self.client.author['id'] += 1
+        with self.assertRaisesRegex(contract.ContractError, 'pr_authority_denied'):
+            self.route()
+        self.assertFalse(self.http.events or self.effects)
+
+    def test_another_trusted_author_cannot_inherit_a_worker_plan(self):
+        digest = self.ready()
+        self.client.author = dict(id=285669409, login='mergeguez[bot]', type='Bot')
+        with self.assertRaisesRegex(contract.ContractError, 'pr_authority_drift'):
+            self.host.work(expected_digest=digest)
+        self.assertFalse(self.worker.events)
+        self.assertEqual(len(self.effects), 1)
+
+    def test_policy_change_blocks_publication_even_if_author_is_still_listed(self):
+        from unittest.mock import patch
+        digest = self.pending()
+        policy = copy.deepcopy(actions.legacy.POLICY)
+        policy['trusted_authors'].append(dict(account_id=999999999, login='other-user', type='User'))
+        with patch.object(actions.actions.author_policy, 'load_policy', return_value=policy):
+            with self.assertRaisesRegex(contract.ContractError, 'pr_authority_drift'):
+                self.host.publish(expected_digest=digest)
+        self.assertFalse(self.writes)
+        self.assertEqual(len(self.effects), 2)
+
     def test_unqualified_store_cannot_send(self):
         self.open(qualified_fixture=False)
         self.assertIsNone(self.route()['output']['worker_plan'])
@@ -196,7 +229,7 @@ class RuntimeTests(unittest.TestCase):
         fixture.setUp()
         ingress = Mock()
         ingress.authenticate.return_value = dict(kind='issue_comment', run_id=1, event=fixture.event)
-        bound = Mock(request=fixture.build()['request'], now=lambda: 110)
+        bound = Mock(request=fixture.build(for_execution=True)['request'], now=lambda: 110)
         def admit():
             return github.gh.admit_authenticated_delivery(b'opaque', ingress=ingress, runtime=bound,
                                                           client=fixture.client, policy=fixture.policy)

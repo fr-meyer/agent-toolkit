@@ -8,17 +8,33 @@ import json
 import re
 import pullfrog_standalone_contract as k
 import pullfrog_standalone_collector as collector
+import pullfrog_trusted_author_policy as author_policy
 
 PULLFROG_ACTION = 'pullfrog/pullfrog@25a837a2b078177c3acdce790506d1fd1acedd82'
 # SHA-256 of the entire reviewed, non-pushing .github/workflows/pullfrog.yml.
 # Changing the workflow requires independent source review and a new pin.
-REVIEW_WORKFLOW_SHA256 = 'f3a59c3d274c9f6d75954d3c6ce8842407769cf22b363aab0791e31ae886d582'
+REVIEW_WORKFLOW_SHA256 = '673264730f9887f2fce75e2349fd264f9e4dd5ce4ba579e3a615668b3f3041dc'
 REVIEW_PATH = '.github/workflows/pullfrog.yml'
 
 
 def require(value, reason):
     if not value:
         raise k.ContractError(reason)
+
+
+def mutation_author_digest(slug, pr):
+    """Bind immutable author identity and the fixed policy, independent of the initiator."""
+    try:
+        policy = author_policy.load_policy(slug)
+        decision = author_policy.evaluate_pull_request_authority(policy, slug, pr, pr)
+    except author_policy.TrustedAuthorPolicyError:
+        raise k.ContractError('pr_authority_unavailable') from None
+    require(decision['mutation_authorized'] is True, 'pr_authority_denied')
+    author = decision['identity']['author']
+    # The request separately pins the refs and initial SHA. Keep this digest
+    # stable across an independently verified successor head. Exclude node_id.
+    return k.digest(dict(author={key: author[key] for key in ('account_id', 'login', 'type')},
+                         policy=decision['policy']))
 
 
 def _digest(value):
@@ -90,7 +106,7 @@ class Actions:
                 dispatch_actor_id=self.policy['review_dispatch_actor_id'], pullfrog_identity=self.policy['pullfrog_identity'],
                 host=review_host)
 
-    def current(self, request, head):
+    def current(self, request, head, *, mutation=False):
         pr = self.client.get(f"/repos/{request['repository_slug']}/pulls/{request['pr_number']}")
         require(pr.get('state') == 'open' and pr.get('number') == request['pr_number']
                 and type(pr.get('number')) is int
@@ -100,6 +116,9 @@ class Actions:
                 and pr.get('base', {}).get('sha') == request['base_sha']
                 and all(pr.get(side, {}).get('repo', {}).get('full_name') == request['repository_slug']
                         for side in ('head', 'base')), 'live_destination_drift')
+        if mutation:
+            require(request.get('pr_authority_digest') == mutation_author_digest(request['repository_slug'], pr),
+                    'pr_authority_drift')
         return pr
 
     def ci(self, request, head, run_id):
@@ -198,13 +217,14 @@ class Actions:
         """Intent must already be durable. Response is never effect proof."""
         from pullfrog_standalone_effect_guard import BoundedClient
         require(isinstance(self.client, BoundedClient), "bounded_effect_guard_required")
-        self.current(request, intent['binding']['head_sha'])
+        self.current(request, intent['binding']['head_sha'], mutation=True)
         if intent['action'] == 'retry_ci':
             self._retry_intent(request, intent)
             ci = self.ci(request, intent['binding']['head_sha'], intent['ci']['run_id'])
             require(ci == intent['ci'] and ci['transient']
                     and ci['run_attempt'] <= self.policy.get('max_ci_retries', 0), 'retry_not_eligible')
-            self.client.post(f"/repos/{request['repository_slug']}/actions/runs/{ci['run_id']}/rerun-failed-jobs", {})
+            self.client.post(f"/repos/{request['repository_slug']}/actions/runs/{ci['run_id']}/rerun-failed-jobs", {},
+                verify_source=lambda: self.current(request, intent['binding']['head_sha'], mutation=True))
         elif intent['action'] == 'request_review':
             require(self.review_runner is not None, 'review_runner_unavailable')
             self._review_intent(request, intent)
@@ -344,7 +364,11 @@ class PullfrogWorkflowRunner:
                   "Review the complete diff and submit one complete Pullfrog review containing the required divider marker. "
                   "Do not modify, commit, push, approve, merge, dispatch, release, deploy, change settings, "
                   "resolve threads or delete branches.")
-        Actions(self.client, {}).current(request, head_sha)
+
+        def verify_source():
+            Actions(self.client, {}).current(request, head_sha, mutation=True)
+            self._controls(source, effect_id)
+
         return self.client.post(f'/repos/{self.slug}/actions/workflows/{self.workflow_id}/dispatches',
                                 {'ref': self.ref.removeprefix('tags/'), 'inputs': {'prompt': prompt, 'name': 'standalone-review-' + effect_id}},
-                                verify_source=lambda: self._controls(source, effect_id))
+                                verify_source=verify_source)
