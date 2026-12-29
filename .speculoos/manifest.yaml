@@ -96,5 +96,5 @@ gates:
     - hosted-review-fallback-pilot-separate-approval
     - composite-review-gate-consumers-validated
     - required-check-migration-separate-approval
-current_task: speculoos-per-pr-staging
-current_task_metadata: .speculoos/tasks/speculoos-per-pr-staging.yaml
+current_task: pullfrog-artifact-inventory-20261107
+current_task_metadata: .speculoos/tasks/pullfrog-artifact-inventory-20261107.yaml
