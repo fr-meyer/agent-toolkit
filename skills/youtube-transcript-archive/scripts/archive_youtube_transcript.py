@@ -410,6 +410,7 @@ def clean_text(text: str) -> str:
 
 
 def parse_vtt_bytes(raw_vtt: bytes) -> tuple[list[str], list[tuple[str, str]]]:
+    """Keep all spoken cue text, including lines that resemble file headers."""
     blocks: list[tuple[str, list[str]]] = []
     current_start: str | None = None
     current_lines: list[str] = []
