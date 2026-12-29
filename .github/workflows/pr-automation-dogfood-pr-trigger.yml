@@ -12,6 +12,7 @@ on:
       - synchronize
       - reopened
     paths:
+      - 'skills/youtube-transcript-archive/**'
       - '.github/workflows/pr-automation-dogfood-*.yml'
       - '.github/workflows/pullfrog*.yml'
       - 'templates/reusable-workflows/pr-automation-dogfood-reusable.yml'

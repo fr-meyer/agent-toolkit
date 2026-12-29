@@ -95,5 +95,5 @@ gates:
     - hosted-review-fallback-pilot-separate-approval
     - composite-review-gate-consumers-validated
     - required-check-migration-separate-approval
-current_task: registered-caption-pilot
-current_task_metadata: .speculoos/tasks/registered-caption-pilot.yaml
+current_task: cloud-caption-registration
+current_task_metadata: .speculoos/tasks/cloud-caption-registration.yaml

@@ -33,6 +33,34 @@ modifications to the archive parser and its existing test file. It rejects
 additional changes, links and mode changes. The task names the full base SHA
 and requires `stop_after_review`. A failed registration stops validation.
 
+## Registered caption entity tasks
+
+The owner can propose a new caption entity task through a reviewed setup PR
+into `dev`. The setup selects `cloud-caption-registration` in the manifest
+and adds or replaces `.speculoos/registered-cloud-caption.json`. The file
+names one exact `task`, its `branch` and the full `parent` commit of `dev`
+before the merge. The first task is `caption-entity-20261229` on
+`fix/caption-entity-20261229`. Future registrations use the same prefix
+and an eight-digit date suffix. A branch name alone grants no access.
+
+The setup must merge with two parents. The second parent must descend from
+the first and have the same tree as the merge. Each registration expires
+when `dev` advances. A new registration requires a new reviewed setup merge.
+The earlier short-timestamp pilot keeps its original branch and base rules.
+
+For `fix/caption-entity-*`, Speculoos loads the validator from the verified
+base and checks the PR author's numeric owner ID from the GitHub event. It
+rejects forks, other authors, other bases, stale or mismatched registrations
+and changes to the registration itself. The same five-file inventory and
+mandatory `stop_after_review` policy apply as for the short-timestamp pilot.
+The initial parser docstring and a later repair both count as modifications
+of the same file. The contract checks paths and modes. The repair controller
+must separately check the proposed edit and its tests.
+
+Archive skill changes also trigger the provider-free PR automation checks
+on non-stable bases. These checks and the registration confer no authority
+to execute a repair, write to the branch or merge.
+
 All other branches retain manifest validation. The existing checks for
 private data, publication scope, actors, workflow materialization and
 release wording still run. The coordinator continues to inspect the full
