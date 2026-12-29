@@ -50,14 +50,22 @@ def _regular_text(repo: Path, relative: str) -> str:
     return path.read_text(encoding="utf-8")
 
 
-def _top_level_scalar(text: str, key: str) -> str:
-    match = re.search(rf"(?m)^{re.escape(key)}:\s*([^#\n]*?)\s*$", text)
-    if not match:
+def _top_level_scalar(text: str, key: str, *, optional: bool = False) -> str | None:
+    """Read one identity field in the repository's single-line task format."""
+    pattern = re.compile(r"""^['"]?""" + re.escape(key) + r"""['"]?[ \t]*:""")
+    fields = [line for line in text.splitlines() if pattern.match(line)]
+    if not fields:
+        if optional:
+            return None
         raise ContractError(f"missing top-level field: {key}")
-    value = match.group(1).strip()
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+    if len(fields) != 1 or not fields[0].startswith(key + ":"):
+        raise ContractError(f"ambiguous top-level field: {key}")
+    value = fields[0].split(":", 1)[1].strip()
+    if value and value[0] in {"'", '"'}:
+        if len(value) < 2 or value[-1] != value[0]:
+            raise ContractError(f"invalid top-level field: {key}")
         value = value[1:-1]
-    if not value:
+    if not value or value.startswith("#"):
         raise ContractError(f"empty top-level field: {key}")
     return value
 
@@ -203,6 +211,13 @@ def validate(args: argparse.Namespace) -> dict[str, Any]:
             )
         )
         record("task_identity", identity_ok, task_relative)
+
+        # Older packets omit these fields. When supplied, both must refer to
+        # the same task and base that the workflow independently checked out.
+        metadata_path = _top_level_scalar(manifest, "current_task_metadata", optional=True)
+        declared_base = _top_level_scalar(task, "base_sha", optional=True)
+        record("task_metadata_path", metadata_path in (None, task_relative), task_relative)
+        record("task_base_sha", declared_base in (None, base), "reviewed base revision")
 
         changed = _changed_files(repo, args.expected_base_ref)
         packet = _regular_text(repo, f"specs/{args.task}/pr-body.md")

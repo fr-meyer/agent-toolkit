@@ -119,6 +119,14 @@ under this workflow. Neither the journal nor the summary qualifies a hosted clai
 
 ## Review-only delivery
 
+When a branch is refreshed against `dev`, preserve the PR's own `current_task`
+and update its recorded base revision. The live validator checks that a
+declared `current_task_metadata` names the selected task file and a declared
+`base_sha` matches the base commit verified by CI. Older packets can omit
+these fields. Empty, ambiguous or stale values block validation. Standalone
+CI runs the live contract tests and the separate per-PR staging tests. The
+staged validator remains inactive.
+
 The repository's Speculoos report carries `delivery_policy.mode` and
 `delivery_policy.stop_after_review` separately from source validation status.
 This task requires `stop_after_review` even if every source check passes. Invalid,

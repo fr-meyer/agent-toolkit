@@ -34,6 +34,7 @@ Feature PRs target `dev`; release/promotion PRs target `main`.
 
 ## Validation
 
+- Exercise stale task pointers, stale base revisions and duplicate identity fields on committed fixtures. Run both Speculoos suites in isolation alongside the Linux controller tests.
 - Independent source review accepted implementation revision `71e58f74af149a7e67b6d4a4482df60a80bc1cfb`: 509 full Python regressions, including 19 focused action-boundary tests, and 15 relay tests passed. Ten contribution-metadata tests also passed in implementation validation. Publication-only metadata is checked separately.
 - Canonical/materialized workflow equality, checksum-pinned actionlint and protected workflow-policy validator passed.
 - Python compilation and whitespace/privacy checks are required on the exact source candidate before publication.
@@ -43,11 +44,9 @@ Feature PRs target `dev`; release/promotion PRs target `main`.
 
 ## Documentation Impact
 
-The host interfaces and remaining qualification steps are documented in
-docs/standalone-direct-decision.md, docs/standalone-included-worker.md,
-docs/standalone-review-provenance.md and docs/standalone-sqlite-lane-a.md.
-
-README.md, docs/github-actions-template-catalog.md and docs/standalone-pr-automation.md document the new source surfaces, disabled diagnostic, credential-free CI and unresolved live qualification gates.
+- `README.md`, `docs/github-actions-template-catalog.md` and `docs/standalone-pr-automation.md` describe the disabled diagnostic, delivery hold, task identity checks and remaining live qualification.
+- `docs/pullfrog-standalone-decision-relay.md`, `docs/pullfrog-standalone-decision-transport.md` and `docs/standalone-direct-decision.md` describe the Decision transports.
+- `docs/standalone-included-worker.md`, `docs/standalone-runtime-worker-lane-c.md`, `docs/standalone-review-provenance.md` and `docs/standalone-sqlite-lane-a.md` cover execution, independent evidence and recovery.
 
 ## Publication Boundary
 

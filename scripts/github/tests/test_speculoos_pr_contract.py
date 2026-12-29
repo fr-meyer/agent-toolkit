@@ -191,6 +191,31 @@ class SpeculoosPrContractIntegrationTests(unittest.TestCase):
                 self.assertIs(report["merge_allowed"], False)
                 self.assertIs(report["auto_merge_allowed"], False)
 
+    def test_declared_task_bindings_must_match_the_reviewed_checkout(self):
+        task_path = f".speculoos/tasks/{TASK}.yaml"
+        task = (self.repo / task_path).read_text()
+        manifest = f"current_task: {TASK}\ncurrent_task_metadata: {task_path}\n"
+        for name, pointer, revision, valid in (
+            ("matching", manifest, f'base_sha: "{self.base_sha}"\n', True),
+            ("stale task path", manifest.replace(task_path, ".speculoos/tasks/other.yaml"), "", False),
+            ("stale base", manifest, "base_sha: " + "f" * 40 + "\n", False),
+            ("empty base", manifest, "base_sha:\n", False),
+            ("ambiguous task", manifest + "current_task: other\n", "", False),
+            ("ambiguous path", manifest + "'current_task_metadata': other\n", "", False),
+            ("ambiguous base", manifest, f"base_sha: {self.base_sha}\nbase_sha: invalid\n", False),
+        ):
+            with self.subTest(name=name):
+                self.write(".speculoos/manifest.yaml", pointer)
+                self.write(task_path, task + revision)
+                self.git("add", ".speculoos")
+                self.git("commit", "-qm", name)
+                self.head_sha = self.git("rev-parse", "HEAD").strip()
+                report = MODULE.validate(self.args())
+                self.assertEqual(report["status"], "ok" if valid else "blocked")
+                self.assertIs(report["delivery_policy"]["stop_after_review"], not valid)
+                self.assertIs(report["merge_allowed"], False)
+                self.assertIs(report["auto_merge_allowed"], False)
+
     def test_head_mismatch_fails_closed(self):
         args = self.args()
         args.expected_head_sha = "f" * 40
