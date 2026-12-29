@@ -1,0 +1,48 @@
+id: repair-publisher-20261229
+title: "Bind repair publication to one reviewed attempt and classify evidence events"
+status: preparing_publication
+owner: fr-meyer
+branch: feat/repair-publisher-20261229
+base_branch: dev
+base_sha: 052215438aafa55c4a2f2c7d5fa3c0e71b054048
+github:
+  issue: null
+  pull_request: null
+  url: null
+scope:
+  - ".speculoos/manifest.yaml"
+  - ".speculoos/tasks/repair-publisher-20261229.yaml"
+  - "docs/pullfrog-remediation-publisher.md"
+  - "docs/pullfrog-remediation-reservations.md"
+  - "scripts/github/pullfrog_cloud_coordinator.py"
+  - "scripts/github/pullfrog_destination_guard.py"
+  - "scripts/github/pullfrog_remediation_publisher.py"
+  - "scripts/github/pullfrog_remediation_reservations.py"
+  - "scripts/github/tests/test_pullfrog_cloud_coordinator.py"
+  - "scripts/github/tests/test_pullfrog_destination_guard.py"
+  - "scripts/github/tests/test_pullfrog_remediation_publisher.py"
+  - "scripts/github/tests/test_pullfrog_remediation_reservations.py"
+  - "specs/repair-publisher-20261229/commit-message.txt"
+  - "specs/repair-publisher-20261229/pr-body.md"
+non_goals:
+  - "No workflow activation, publication credential, account configuration or change to the merge policy."
+  - "No provider request or automatic repair. Live publisher qualification remains separate."
+  - "No substitution of shadow evidence for required release checks."
+acceptance:
+  - "Run all 868 Python helper tests on Linux and 129 focused tests on macOS."
+  - "Test a single conditional feature branch update against a local Git repository. Verify lost acknowledgements, concurrent claims, stale restores, controller cancellation and revocation handling."
+  - "Keep a Speculoos trigger distinct from a native review. Reject invalid review events and require the legacy check even with a successful independent check."
+  - "Verify this source introduces no active workflow caller, installation, credential or merge path."
+delivery_policy:
+  mode: stop_after_review
+  reason: Independent verification is required before owner-authorized integration.
+publication_boundary:
+  statement: Changes target dev and reach main only through the separate stable PR.
+documentation_impact:
+  status: documented
+  rationale: "The host guide describes the required independent review and credential boundary. The reservation guide covers the external checkpoint and recovery after an uncertain write."
+validation:
+  - "python3 -IB -m unittest discover -s scripts/github/tests -p 'test_*.py'"
+  - "git diff --check origin/dev...HEAD"
+private_data_scan: required
+publish_authority: Owner authorized qualification, review and verified integration.
