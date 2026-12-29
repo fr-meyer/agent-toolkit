@@ -111,6 +111,9 @@ def normalize(request, snapshot, *, current_head_sha=None):
             "login": review.PULLFROG_LOGIN,
         },
         "review_output_digest": contract["review"]["output_digest"],
+        # The collector authenticates a review, not its cause. Even a newer
+        # exact-head Pullfrog review can belong to a different dispatch.
+        "dispatch_causality": "unavailable",
         "contract_evidence_digest": contract["evidence_digest"],
         "threads": contract["threads"],
         "raw_text_included": False,

@@ -478,6 +478,14 @@ Use this as the repo-local validation entrypoint when the repository-similarity-
 - **Not qualification:** local CAS and artifact upload do not establish hosted durable claim persistence, coding/Decision runtime isolation, billing hard-stop, authentic live review collection or publisher readiness.
 - See `docs/standalone-pr-automation.md` for acceptance gates and rollback boundaries.
 
+## 15. Standalone contract CI
+
+The starter `templates/starter-workflows/pullfrog-standalone-ci.yml` renders to
+`.github/workflows/pullfrog-standalone-ci.yml`. The read-only Linux job tests
+the exact PR head with Python fixtures and the Node relay's isolated SDK.
+The local test clients provide no provider, publisher or merge authority.
+It calls no reusable workflow and needs no ref diffusion.
+
 ## Live runtime copies in this repo
 
 These files exist under `.github/workflows/` and should not be treated as the primary authoring location:
@@ -494,6 +502,7 @@ These files exist under `.github/workflows/` and should not be treated as the pr
 - `.github/workflows/pullfrog-review-fallback.yml`
 - `.github/workflows/pullfrog-cloud-remediation-loop.yml`
 - `.github/workflows/pullfrog-standalone-admission.yml`
+- `.github/workflows/pullfrog-standalone-ci.yml`
 - `.github/workflows/speculoos.yml`
 
 Their canonical sources are:
@@ -510,6 +519,7 @@ Their canonical sources are:
 - `templates/starter-workflows/pullfrog-review-fallback.yml`
 - `templates/starter-workflows/pullfrog-cloud-remediation-loop.yml`
 - `templates/starter-workflows/pullfrog-standalone-admission.yml`
+- `templates/starter-workflows/pullfrog-standalone-ci.yml`
 - `templates/starter-workflows/speculoos.yml`
 
 ## Maintenance rule for this catalog

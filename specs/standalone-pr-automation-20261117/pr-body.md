@@ -14,6 +14,11 @@
 - Preserve the explicit review hold in the Speculoos report and reject missing or ambiguous delivery policy.
 - Keep request-bearing diagnostic journals private and upload only the redacted v2 summary on successful admission.
 
+- Connect v2 routing, action reconciliation and CI completion to transactional and SQLite journals with fresh policy checks.
+- Add a single-use direct Decision client, an included-only worker interface and a host runtime with separate publication and observation.
+- Bind reviews to a verified workflow revision and independent dispatch evidence. Keep late observation read-only.
+- Run Linux Node relay tests with the isolated SDK alongside the existing Python CI checks.
+
 ## Scope and limitations
 
 Source-only foundation: not a qualified hosted coding loop. No provider/CLI call,
@@ -36,6 +41,10 @@ Feature PRs target `dev`; release/promotion PRs target `main`.
 - Hosted review 5989789210 repair candidate: 516 Python regressions, 17 Node relay tests and 10 contribution-metadata tests. All four findings reproduced against frozen reviewed head 0cb3633, including ~29-second SDK timeout for five aggregate seconds and receipted rounded evidence. Repaired production-boundary regressions pass; this is not a fresh hosted review or live readiness.
 
 ## Documentation Impact
+
+The host interfaces and remaining qualification steps are documented in
+docs/standalone-direct-decision.md, docs/standalone-included-worker.md,
+docs/standalone-review-provenance.md and docs/standalone-sqlite-lane-a.md.
 
 README.md, docs/github-actions-template-catalog.md and docs/standalone-pr-automation.md document the new source surfaces, disabled diagnostic, credential-free CI and unresolved live qualification gates.
 
@@ -61,7 +70,10 @@ recovery branches and evidence. Existing unrelated task holds are unchanged.
 - docs/github-actions-template-catalog.md
 - docs/pullfrog-standalone-decision-relay.md
 - docs/pullfrog-standalone-decision-transport.md
+- docs/standalone-direct-decision.md
+- docs/standalone-included-worker.md
 - docs/standalone-pr-automation.md
+- docs/standalone-review-provenance.md
 - docs/standalone-runtime-worker-lane-c.md
 - docs/standalone-sqlite-lane-a.md
 - scripts/github/pullfrog_cloud_remediation.py
@@ -80,8 +92,11 @@ recovery branches and evidence. Existing unrelated task holds are unchanged.
 - scripts/github/pullfrog_standalone_execution.py
 - scripts/github/pullfrog_standalone_execution_profile.py
 - scripts/github/pullfrog_standalone_github.py
+- scripts/github/pullfrog_standalone_included_worker.py
+- scripts/github/pullfrog_standalone_openai.py
 - scripts/github/pullfrog_standalone_policy.json
 - scripts/github/pullfrog_standalone_review.py
+- scripts/github/pullfrog_standalone_runtime.py
 - scripts/github/pullfrog_standalone_runtime_worker.py
 - scripts/github/pullfrog_standalone_sqlite.py
 - scripts/github/pullfrog_standalone_store.py
@@ -99,9 +114,14 @@ recovery branches and evidence. Existing unrelated task holds are unchanged.
 - scripts/github/tests/test_pullfrog_standalone_execution_c.py
 - scripts/github/tests/test_pullfrog_standalone_execution_profile.py
 - scripts/github/tests/test_pullfrog_standalone_github.py
+- scripts/github/tests/test_pullfrog_standalone_included_worker.py
+- scripts/github/tests/test_pullfrog_standalone_late_observation.py
+- scripts/github/tests/test_pullfrog_standalone_openai.py
 - scripts/github/tests/test_pullfrog_standalone_pullfrog_fixes.py
 - scripts/github/tests/test_pullfrog_standalone_review.py
 - scripts/github/tests/test_pullfrog_standalone_routing.py
+- scripts/github/tests/test_pullfrog_standalone_runtime.py
+- scripts/github/tests/test_pullfrog_standalone_runtime_actions.py
 - scripts/github/tests/test_pullfrog_standalone_runtime_worker.py
 - scripts/github/tests/test_pullfrog_standalone_sqlite.py
 - scripts/github/tests/test_pullfrog_standalone_store.py

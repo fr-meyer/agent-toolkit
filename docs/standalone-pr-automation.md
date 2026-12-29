@@ -31,6 +31,45 @@ Original request digest, usage and attempt limits survive successor heads. Only
 CI plus exact current-head Pullfrog and destination evidence can produce
 ready_for_human; skip/unavailable do not certify readiness. No code path merges.
 
+## Runtime integration
+
+`pullfrog_standalone_runtime.Runtime` exposes one operation per call.
+Only a trusted host can construct it. No default provider, credential loader,
+publisher, reservation service or background scheduler is registered.
+`admit_authenticated_delivery` in the GitHub module obtains a verified
+delivery from the host and rebuilds the request from authenticated reads.
+It requires an exact match with the independently scoped request.
+The diagnostic CLI remains separate and disabled.
+
+| Operation | Required evidence and result |
+| --- | --- |
+| Admit and route | An explicit request reserves an attempt. The controller records exact evidence and eligible actions before constructing a Decision provider. |
+| Work | A live reservation, current destination and authenticated included-only execution profile are required. Only an independently validated candidate becomes a publication plan. |
+| Publish | A separate publisher receives the sealed plan, effect ID and a one-use final guard. It never receives Decision credentials or task text. |
+| Observe publication | An independent reader must match the parent, resulting head, patch and destination to the durable plan. An uncertain response never authorizes replay. |
+| Dispatch and observe | Fixed CI or review actions require a persisted intent. Reconciliation reads fresh evidence. A review alone cannot establish dispatch causality. |
+| Complete CI or review | Trusted collection supplies the verdict. The host rechecks authority, time and the exact head. A clean result can reach human readiness only. |
+
+The checkpoint reader and controller must share a single fenced history.
+The reader must authenticate the latest acknowledgement for the slot.
+Local SQLite and memory stores explicitly refuse hosted effects. A hosted
+reservation service must enforce the original aggregate cost and usage limits
+across every attempt and generation, including unresolved prior reservations.
+`consume` must acknowledge a unique effect atomically or refuse it.
+`active` must revalidate the claim. `record_outcome` must durably acknowledge
+the digest of the bounded Decision outcome. Unconfirmed costs stay unknown.
+The host must independently enforce time limits on its own blocking calls.
+Never replace a missing history with an empty slot or resume an unknown effect.
+
+The [direct Decision adapter](standalone-direct-decision.md),
+[included worker](standalone-included-worker.md),
+[review provenance and late observations](standalone-review-provenance.md)
+and [SQLite adapter](standalone-sqlite-lane-a.md) describe the host contracts.
+The tests reopen real SQLite files with simulated host acknowledgements and
+isolated clients. Production custody, a protected serving source, host limits,
+provider entitlement, an independent publisher and a finite live pilot still
+require separate qualification.
+
 ## Local interface
 
 The controller accepts **trusted collector/policy data**, never a PR-controlled

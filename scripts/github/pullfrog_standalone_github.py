@@ -86,6 +86,21 @@ def build_bundle(event, kind, policy, client, *, run_id, now):
         'repositories': [slug], 'policy_modes': ['standalone']}, 'destination': destination}
 
 
+def admit_authenticated_delivery(delivery, *, ingress, runtime, client, policy):
+    """Only a host-authenticated event can initialize a new durable request.
+
+    The disabled diagnostic below never constructs this runtime. The host
+    verifies repository provenance and delivery authenticity before returning
+    an event, and owns the separate, immutable scope and policy configuration.
+    """
+    trusted = ingress.authenticate(delivery)
+    bundle = build_bundle(trusted['event'], trusted['kind'], policy, client,
+                          run_id=trusted['run_id'], now=runtime.now())
+    controller.require(contract.digest(bundle['request']) == contract.digest(runtime.request),
+                       'ingress_request_drift')
+    return runtime.admit(bundle['event'])
+
+
 def _diagnostic(bundle, now):
     # Exercise the real controller but never put its request-bearing journal
     # (or its lock and temporary files) inside a published directory.

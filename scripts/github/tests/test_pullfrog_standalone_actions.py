@@ -1,5 +1,8 @@
 """Offline HTTP-boundary tests of production action and journal logic."""
+import base64
 import copy
+from pathlib import Path
+import test_pullfrog_review_contract as legacy
 import unittest
 import test_pullfrog_standalone_controller as fixtures
 import pullfrog_standalone_actions as actions
@@ -39,6 +42,86 @@ class Client:
         self.posts.append((path,payload)); self.attempt += 1; self.status='in_progress'
         if self.lost:
             raise TimeoutError()
+
+
+class ReviewClient(Client):
+    """Local workflow bytes and synthetic trusted-host attestations only."""
+    def __init__(self, request):
+        super().__init__(request)
+        self.status, self.conclusion = 'completed', 'success'
+        self.review_id = 10
+        self.proof = None
+        self.protection_checks = 0
+        self.identity = dict(app_id=123, account_id=456, login='pullfrog[bot]', type='Bot', app_slug='pullfrog')
+        self.workflow = (Path(__file__).resolve().parents[3] / actions.REVIEW_PATH).read_bytes()
+        self.namespace = dict(nameWithOwner=request['repository_slug'], branch=None,
+            tag=dict(prefix='refs/tags/', name='qualified-source', target={'__typename':'Commit', 'oid':'a'*40}))
+        self.run = dict(id=222, run_attempt=1, workflow_id=42, event='workflow_dispatch', path=actions.REVIEW_PATH,
+            head_branch='qualified-source', head_sha='a'*40, status='completed', conclusion='success',
+            actor={'id':88}, triggering_actor={'id':88}, repository={'full_name':request['repository_slug']},
+            head_repository={'full_name':request['repository_slug']})
+
+    def port(self):
+        return actions.Actions(self, dict(ci_run_id=7, ci_workflow_id=8, max_ci_retries=1,
+            review_workflow_id=42, review_trusted_ref='tags/qualified-source', review_trusted_sha='a'*40,
+            review_dispatch_actor_id=88, pullfrog_identity=self.identity), review_host=self)
+
+    def get(self, path, **bounds):
+        if bounds:
+            bounds['before_send']()
+        if '/contents/' in path:
+            assert path.endswith('/contents/' + actions.REVIEW_PATH + '?ref=' + 'a'*40)
+            return dict(type='file', path=actions.REVIEW_PATH, encoding='base64',
+                        content=base64.b64encode(self.workflow).decode(), size=len(self.workflow))
+        if '/actions/workflows/' in path:
+            return dict(id=42, path=actions.REVIEW_PATH, state='active')
+        if path.endswith('/actions/runs/222'):
+            return copy.deepcopy(self.run)
+        if '/reviews?' in path or '/reviews/' in path:
+            item = legacy.review(review_id=self.review_id)
+            item['user'].update(id=456, type='Bot')
+            return [item] if '/reviews?' in path else item
+        if '/comments?' in path:
+            return []
+        if '/check-runs?' in path:
+            checks = legacy.snapshot()['check_runs']
+            for item in checks:
+                item['app']['id'] = 123
+            return {'total_count': 2, 'check_runs': checks}
+        result = super().get(path)
+        if '/pulls/' in path:
+            result.update(draft=False)
+        return result
+
+    def graphql(self, query, variables, **bounds):
+        if bounds:
+            bounds['before_send']()
+        if 'StandaloneReviewRef' in query:
+            assert variables['tag'] == 'refs/tags/qualified-source' and variables['branch'] == 'refs/heads/qualified-source'
+            return dict(data=dict(repository=copy.deepcopy(self.namespace)))
+        return dict(data=dict(repository=dict(pullRequest=dict(reviewThreads=dict(
+            nodes=[], pageInfo=dict(hasNextPage=False, endCursor=None))))))
+
+    def post(self, path, payload, **bounds):
+        bounds['before_send']()
+        self.posts.append((path,payload))
+        self.run['display_title'] = payload['inputs']['name']
+
+    def verified_controls(self, source, effect_id, *, timeout):
+        self.protection_checks += 1
+        return dict(schema='pullfrog-review-controls.v1', source=source, effect_id=effect_id,
+            tag_update='forbidden', tag_delete='forbidden', same_named_branch_creation='forbidden',
+            bypass='none', verified_at=112, valid_until=150)
+
+    def verified_dispatch(self, effect_id, *, timeout):
+        return self.proof
+
+    def attest(self, intent, observation):
+        self.proof = dict(schema='pullfrog-review-dispatch-receipt.v1', effect_id=intent['effect_id'],
+            source=copy.deepcopy(intent['review_source']), binding=copy.deepcopy(intent['binding']),
+            review_id=self.review_id, review_digest=observation['evidence_digest'],
+            run_id=222, run_attempt=1, causality='verified')
+        self.proof['digest'] = k.digest(self.proof)
 
 
 class ActionTests(unittest.TestCase):
@@ -107,51 +190,121 @@ class ActionTests(unittest.TestCase):
             ctl.dispatch_action(self.journal,self.policy,port,expected_digest=routed['journal_digest'],now=2000)
         self.assertEqual(self.client.posts,[])
 
-    def test_review_request_uses_fixed_action_and_independent_readback(self):
-        port=self.port(); self.client.status='completed'; self.client.conclusion='success'
-        calls=[]
-        original=self.client.get
-        self.client.get=lambda path, **bounds: ({'object':{'type':'commit','sha':'a'*40}} if '/git/ref/' in path else dict(id=42,path='.github/workflows/pullfrog.yml',state='active') if '/workflows/' in path else original(path,**bounds))
-        self.client.post=lambda path,payload,**bounds: calls.append((path,payload))
-        port.review_runner=actions.PullfrogWorkflowRunner(self.client,trusted_ref='tags/qualified-source',trusted_sha='a'*40,repository_slug='fr-meyer/agent-toolkit',workflow_id=42)
-        prior={'status':'incomplete','evidence_digest':'old','review_identity':{'review_id':10}}
-        port.review=lambda r,h:copy.deepcopy(prior)
-        first=self.admit()
+    def request_review(self):
+        self.client = ReviewClient(self.request)
+        port = self.client.port()
+        first = self.admit()
         def published(state):
             state['artifacts']['publication_receipt']={'result_head_sha':self.request['head_sha']}
             return state, {}
-        marked=self.journal.transaction(first['journal_digest'],published)
-        routed=self.route(marked['journal_digest'],port,'request_review')
-        result=ctl.dispatch_action(self.journal,self.policy,port,expected_digest=routed['journal_digest'],now=112)
-        self.assertEqual(result['output']['status'],'reconcile_required')
-        self.assertTrue(calls[0][0].endswith('/workflows/42/dispatches'))
-        self.assertIn(self.request['head_sha'],calls[0][1]['inputs']['prompt'])
-        prior.update(status='clean',evidence_digest='new',review_identity={'review_id':11})
-        receipt=ctl.reconcile_action(self.journal,port,expected_digest=result['journal_digest'],now=113,policy=self.policy)
-        self.assertEqual(receipt['output']['status'],'observed')
+        marked = self.journal.transaction(first['journal_digest'], published)
+        routed = self.route(marked['journal_digest'], port, 'request_review')
+        return port, routed
+
+    def dispatch_review(self, port, routed):
+        return ctl.dispatch_action(self.journal, self.policy, port,
+            expected_digest=routed['journal_digest'], now=112, clock=lambda:0)
+
+    def test_review_request_uses_fixed_action_and_independent_readback(self):
+        port, routed = self.request_review()
+        result = self.dispatch_review(port, routed)
+        self.assertEqual(result['output']['status'], 'reconcile_required')
+        self.assertEqual(len(self.client.posts), 1, result)
+        self.client.review_id += 1
+        review = port.review(self.request, self.client.head)
+        self.assertEqual(review['status'], 'clean', review)
+        self.assertEqual(review['dispatch_causality'], 'unavailable')
+        held = ctl.reconcile_action(self.journal, port, expected_digest=result['journal_digest'], now=113, policy=self.policy)
+        self.assertEqual(held['output']['reason'], 'dispatch_causality_unavailable')
+        self.assertEqual(self.load()['phase'], 'action_started')
+        self.client.attest(self.load()['artifacts']['action_intent'], review)
+        receipt = ctl.reconcile_action(self.journal, port, expected_digest=held['journal_digest'], now=114, policy=self.policy)
+        self.assertEqual(receipt['output']['status'], 'observed', receipt)
+        self.assertEqual(receipt['output']['receipt'], self.client.proof)
         with self.assertRaises(k.ContractError):
-            ctl.dispatch_action(self.journal,self.policy,port,expected_digest=receipt['journal_digest'],now=114)
-        self.assertEqual(len(calls),1)
+            ctl.dispatch_action(self.journal, self.policy, port, expected_digest=receipt['journal_digest'], now=115)
+        self.assertEqual(len(self.client.posts), 1)
 
     def test_concrete_review_adapter_dispatches_existing_fixed_interface(self):
-        port=self.port(); posts=[]
-        client=self.client
-        original=client.get
-        client.get=lambda path, **bounds: ({'object':{'type':'commit','sha':'a'*40}} if '/git/ref/' in path else dict(id=42,path='.github/workflows/pullfrog.yml',state='active') if '/workflows/' in path else original(path))
-        client.post=lambda path,payload,**bounds:posts.append((path,payload))
-        from pullfrog_standalone_effect_guard import EffectGuard, BoundedClient
-        first=self.admit()
-        state=self.load()['state']
-        guard=EffectGuard(self.request,state,k.binding(self.request),policy_loader=lambda:self.policy,now=111,clock=lambda:0)
-        client=BoundedClient(client,guard)
-        runner=actions.PullfrogWorkflowRunner(client,trusted_ref='tags/qualified-source',trusted_sha='a'*40,repository_slug='fr-meyer/agent-toolkit',workflow_id=42)
-        runner(action=actions.PULLFROG_ACTION,request=self.request,head_sha=self.request['head_sha'],effect_id='e'*64,
-               push='disabled',shell='restricted',progress_comments='disabled')
-        self.assertTrue(posts[0][0].endswith('/actions/workflows/42/dispatches'))
-        self.assertEqual(posts[0][1]['ref'],'qualified-source')
-        self.assertEqual(set(posts[0][1]['inputs']),{'prompt','name'})
-        self.assertIn(self.request['head_sha'],posts[0][1]['inputs']['prompt'])
-        self.assertNotIn(self.request['task'],posts[0][1]['inputs']['prompt'])
+        port, routed = self.request_review()
+        intent = self.load()['artifacts']['action_intent']
+        self.assertEqual(intent['review_source'], port.review_runner.source_identity())
+        result = self.dispatch_review(port, routed)
+        self.assertEqual(len(self.client.posts), 1, result)
+        path, payload = self.client.posts[0]
+        self.assertTrue(path.endswith('/actions/workflows/42/dispatches'))
+        self.assertEqual(payload['ref'], 'qualified-source')
+        self.assertEqual(set(payload['inputs']), {'prompt', 'name'})
+        self.assertEqual(payload['inputs']['name'], 'standalone-review-' + intent['effect_id'])
+        self.assertIn(self.request['head_sha'], payload['inputs']['prompt'])
+        self.assertNotIn(self.request['task'], payload['inputs']['prompt'])
+        self.assertEqual(self.client.protection_checks, 2)
+
+    def test_review_workflow_and_namespace_are_checked_before_dispatch(self):
+        port, routed = self.request_review()
+        intent = self.load()['artifacts']['action_intent']
+        from pullfrog_standalone_effect_guard import EffectGuard
+        guard = EffectGuard(self.request, self.load()['state'], intent['binding'],
+                            policy_loader=lambda:self.policy, now=112, clock=lambda:0)
+        for case in ('bytes', 'branch', 'tag', 'annotated', 'no_branch_field', 'bypass', 'expired', 'boolean', 'late_revocation'):
+            with self.subTest(case=case):
+                client = ReviewClient(self.request)
+                if case == 'bytes': client.workflow += b' '
+                if case == 'branch': client.namespace['branch'] = {'name':'qualified-source'}
+                if case == 'tag': client.namespace['tag']['target']['oid'] = 'b'*40
+                if case == 'annotated': client.namespace['tag']['target']['__typename'] = 'Tag'
+                if case == 'no_branch_field': client.namespace.pop('branch')
+                original = client.verified_controls
+                def controls(*args, **kwargs):
+                    value = original(*args, **kwargs)
+                    if case == 'bypass': value['bypass'] = 'maintainer'
+                    if case == 'expired': value['valid_until'] = 112
+                    if case == 'boolean': return True
+                    if case == 'late_revocation' and client.protection_checks == 2: value['tag_update'] = 'allowed'
+                    return value
+                client.verified_controls = controls
+                with self.assertRaises(k.ContractError):
+                    client.port().bounded(guard).execute(self.request, intent)
+                self.assertEqual(client.posts, [])
+
+    def test_dispatch_and_review_proof_are_both_bound(self):
+        port, routed = self.request_review()
+        self.dispatch_review(port, routed)
+        intent = self.load()['artifacts']['action_intent']
+        self.client.review_id += 1
+        self.client.attest(intent, port.review(self.request, self.client.head))
+        from pullfrog_standalone_effect_guard import EffectGuard
+        guard = EffectGuard(self.request, self.load()['state'], intent['binding'],
+                            policy_loader=lambda:self.policy, now=113, clock=lambda:0)
+        bounded = port.bounded(guard)
+        for value, changes in (
+            (self.client.run, dict(actor={'id':True}, triggering_actor={'id':89}, repository={'full_name':'other/repo'},
+                id=333, workflow_id=43, event='push', path='other.yml', head_branch='other', head_sha=self.client.head,
+                display_title='standalone-review-wrong', run_attempt=2, status='queued', conclusion='failure')),
+            (self.client.proof, dict(causality='unavailable', effect_id='0'*64, review_id=12, run_attempt=True,
+                review_digest='1'*64, binding={}, source={}))):
+            for key, change in changes.items():
+                with self.subTest(key=key):
+                    original = copy.deepcopy(value)
+                    value[key] = change
+                    if value is self.client.proof:
+                        value.pop('digest')
+                        value['digest'] = k.digest(value)
+                    with self.assertRaises(k.ContractError):
+                        bounded.readback(self.request, intent)
+                    value.clear()
+                    value.update(original)
+        self.assertEqual(bounded.readback(self.request, intent), self.client.proof)
+        self.assertEqual(len(self.client.posts), 1)
+
+    def test_unqualified_host_cannot_offer_review_dispatch(self):
+        port = ReviewClient(self.request).port()
+        disabled = actions.Actions(port.client, port.policy)
+        self.assertNotIn('request_review', disabled.eligible(self.request, self.request['head_sha'],
+            dict(status='completed', conclusion='success', transient=False), True))
+        for bad in ('heads/source', 'tags/', 'tags/.', 'tags/../source', 'tags/refs/heads/source'):
+            with self.subTest(ref=bad), self.assertRaises(k.ContractError):
+                actions.Actions(port.client, dict(port.policy, review_trusted_ref=bad), review_host=port.client)
 
     def test_ambiguous_attempt_jump_cannot_confirm_retry(self):
         port=self.port(); self.client.status='completed'; self.client.conclusion='startup_failure'
@@ -161,10 +314,10 @@ class ActionTests(unittest.TestCase):
         self.assertIsNone(port.readback(self.request,intent))
 
     def test_changed_evidence_same_review_id_is_not_new_review(self):
-        port=self.port()
-        port.review=lambda r,h:dict(status='clean',evidence_digest='changed',review_identity={'review_id':10})
-        intent=dict(action='request_review',binding=k.binding(self.request),prior_review_digest='old',prior_review_id=10)
-        self.assertIsNone(port.readback(self.request,intent))
+        port, routed = self.request_review()
+        intent = self.load()['artifacts']['action_intent']
+        port.review = lambda r,h:dict(status='clean', evidence_digest='changed', review_identity={'review_id':10})
+        self.assertIsNone(port.readback(self.request, intent))
 
     def retry_intent(self):
         port=self.port(); self.client.status='completed'; self.client.conclusion='startup_failure'

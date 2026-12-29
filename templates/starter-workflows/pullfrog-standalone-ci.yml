@@ -34,6 +34,8 @@ jobs:
           env -u GITHUB_TOKEN -u GH_TOKEN python3 -m unittest discover \
             -s scripts/github/tests -p 'test_pullfrog*.py' -v
           python3 -I scripts/github/tests/test_speculoos_pr_contract.py -v
+      - name: Verify the Linux relay with the isolated SDK fixture
+        run: env -u GITHUB_TOKEN -u GH_TOKEN node --test scripts/github/tests/test_pullfrog_standalone_decision_relay.mjs
       - name: Validate pinned workflow syntax and protected policy tests
         shell: bash
         run: scripts/github/validate_pullfrog_workflow.sh

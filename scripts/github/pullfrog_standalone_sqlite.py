@@ -65,6 +65,12 @@ class SQLiteBackend:
             db.execute('BEGIN')
             return self._load(db).read()
 
+    def authorize_hosted_effect(self, acknowledgement):
+        raise core.StoreError('hosted_store_unqualified')
+
+    # read() validates the chain and detached head under one SQL snapshot.
+    _snapshot = read
+
     @property
     def records(self):
         with self._connection() as db:
@@ -110,41 +116,6 @@ class Store:
         raise core.StoreError('hosted_store_unqualified')
 
 
-class _Transaction:
-    def __init__(self, backend, generation, operation):
-        self.backend, self.generation, self.operation = backend, generation, operation
-        self.active = True
-
-    def transaction(self, expected_digest, transform):
-        core.require(self.active, 'controller_operation_closed')
-        store = Store(self.backend, trusted_reducers=(transform,), generation=self.generation)
-        store._controller_scope = (core._CONTROLLER, self.operation)
-        return store.transaction(expected_digest, transform)
-
-
-class ControllerAdapter:
-    def __init__(self, backend, *, generation=1):
-        Store(backend, generation=generation)
-        self._backend, self._generation = backend, generation
-
-    def _call(self, operation, *args, **kwargs):
-        core.require(operation in ("advance", "decide", "bind_publication", "reconcile"), "unknown_operation")
-        import pullfrog_standalone_controller as controller
-        proxy = _Transaction(self._backend, self._generation, operation)
-        try:
-            return getattr(controller, operation)(proxy, *args, **kwargs)
-        finally:
-            proxy.active = False
-
-    def advance(self, request, event, policy, *, expected_digest, now):
-        return self._call('advance', request, event, policy, expected_digest=expected_digest, now=now)
-
-    def decide(self, policy, context, execution, destination, *, expected_digest, now, provider=None, clock=None):
-        return self._call('decide', policy, context, execution, destination,
-                          expected_digest=expected_digest, now=now, provider=provider, clock=clock)
-
-    def bind_publication(self, candidate, *, expected_digest, now):
-        return self._call('bind_publication', candidate, expected_digest=expected_digest, now=now)
-
-    def reconcile(self, observation, policy, *, expected_digest, now):
-        return self._call('reconcile', observation, policy, expected_digest=expected_digest, now=now)
+class ControllerAdapter(core.ControllerAdapter):
+    """Identical scoped operations with SQLite commit and readback semantics."""
+    _store_type = Store

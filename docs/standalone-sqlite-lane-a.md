@@ -1,9 +1,8 @@
 # Lane A: local transactional SQLite journal
 
 Source: scripts/github/pullfrog_standalone_sqlite.py. Python standard library only.
-This is local source qualification, not hosted, provider, billing, or deployment
-qualification. No registry, workflow, existing module, credential or service is
-changed. Authority is the owner-approved 2026-11-17 22:13 KST native-session lane.
+The file and memory adapters exercise local source behavior. These tests
+do not qualify a production host, provider, billing arrangement or deployment.
 
 ## API
 
@@ -21,10 +20,11 @@ pullfrog_standalone_sqlite (with scripts/github on the Python import path).
   transform): identical reducer contract to the existing Store. Only explicitly
   registered exact Python callable identities are accepted. These are trusted,
   synchronous, in-process pure reducers, not a wire protocol or sandbox.
-- ControllerAdapter(backend, generation=1): same fixed advance, decide,
-  bind_publication and reconcile signatures as the existing ControllerAdapter.
-  Its private proxy is revoked on success or exception. There is no public
-  arbitrary transaction/operation dispatcher.
+- Both implementations of `ControllerAdapter(backend, generation=1)` expose
+  `advance`, `decide`, `bind_publication`, `reconcile`, `route`, `dispatch_action`,
+  `reconcile_action` and `complete_ci`. A private proxy ties each reducer to
+  its operation and closes on success or exception. The public API accepts
+  neither arbitrary transactions nor operation names.
 - acknowledge results retain the existing journal_digest/output/changed/ack
   shape. durability is local_sqlite_full, hosted_effect_allowed is always
   False. authorize_hosted_effect always raises hosted_store_unqualified.
@@ -59,6 +59,33 @@ readback mismatch and an intentionally conservative ambiguous hold. Restart uses
 persisted generation, original request/budget and history, not an inferred fresh
 request. The API has no automatic provider/publication retry on ambiguity.
 
+## Restart and v2 action handling
+
+The file journal, memory fixture and SQLite adapter read a detached snapshot
+before collecting external evidence. Transactional adapters check the complete
+receipt chain, the expected digest and the caller's generation. The controller
+checks the current phase, request, head binding and active claim. Collection,
+policy reloads, Decision calls, dispatch and readback all run outside database
+write transactions. Each subsequent write compares the expected digest again.
+A competing cancellation or newer writer invalidates a stale observation.
+
+A Decision reservation precedes any provider call. A successful wait, no-action
+or human escalation can release the current claim through the matching route.
+A failed or interrupted call cannot free its reservation for another attempt.
+Retry and review intents retain the original binding and decision digest.
+An authorized cancellation can stop an unstarted intent. Once dispatch has
+reserved the effect, only independent readback can confirm it. Reopening an
+unknown effect calls `reconcile_action`, which never sends a second POST.
+Ambiguous acknowledgements release no output. Expired or revoked operations
+stay on hold and cannot use ordinary reconciliation to extend the deadline.
+
+`complete_ci` checks the exact run, event, workflow and attempt retained in the
+journal. A successful retry must advance exactly one attempt. Review completion
+instead requires a receipt binding the exact dispatch, source, run and review
+to the observed evidence. A green CI run cannot stand in for a requested review.
+Later attempts keep their full predecessor documents, including old decisions,
+plans, intents and receipts. The adapters deny hosted effects throughout.
+
 ## Tests and evidence
 
 Focused tests use actual temporary files, real Store validation and actual
@@ -73,6 +100,7 @@ Controller fixtures/providers remain offline test code, not runtime evidence.
 
 Run:
 
+    python3 -m unittest discover -s scripts/github/tests -p test_pullfrog_standalone_store.py -v
     python3 -m unittest discover -s scripts/github/tests -p test_pullfrog_standalone_sqlite.py -v
     python3 -m unittest discover -s scripts/github/tests -p 'test_pullfrog_standalone*.py'
 
@@ -105,7 +133,7 @@ new slot, not recovery evidence. Host provisioning and backup must independently
 retain slot existence even across filesystem loss. Hardware/OS synchronization
 and directory persistence remain host-qualification requirements.
 
-## Lane closeout evidence (2026-11-17)
+## Historical lane evidence (2026-11-17, before v2 integration)
 
 - Focused SQLite integration suite: 20 tests passed.
 - All standalone suites: 207 tests passed.

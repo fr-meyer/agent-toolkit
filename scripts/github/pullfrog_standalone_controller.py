@@ -44,6 +44,10 @@ class Journal:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
 
+    def snapshot(self, expected_digest):
+        # Reuse the journal lock, identity check and detached no-op read.
+        return self.transaction(expected_digest, lambda prior: (prior, prior))['output']
+
     def transaction(self, expected, transform):
         lock_path = self.path.with_suffix(self.path.suffix + '.lock')
         flags = os.O_RDWR | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0)
@@ -95,6 +99,16 @@ def advance(journal, request, event, policy, *, expected_digest, now):
                     and (prior.get('phase') != 'action_pending' or pending_cancel), 'effect_requires_reconciliation')
             if prior.get('phase') == 'waiting_dependency':
                 require(event.get('kind') in ('pullfrog_review_completed', 'cancel'), 'completion_event_required')
+                if event.get('kind') == 'pullfrog_review_completed':
+                    artifacts = prior['artifacts']
+                    require(artifacts['decision_v2'].get('next_action') == 'request_review',
+                            'ci_completion_required')
+                    receipt = artifacts['action_receipt']
+                    validate_action_receipt(artifacts['action_intent'], receipt)
+                    observed = event.get('observation', {})
+                    require(observed.get('evidence_digest') == receipt['review_digest']
+                            and observed.get('review_identity', {}).get('review_id') == receipt['review_id'],
+                            'review_completion_mismatch')
         state = prior['state'] if prior else None
         result = admission.evaluate(request, event, policy, state, now=now)
         if result['state'] is None:
@@ -243,51 +257,107 @@ def main():
         return 2
 
 
-def route(journal, policy, context, execution, destination, *, expected_digest, now,
-          provider=None, clock=None, actions_port=None):
-    """Opt-in v2, using the existing admission, journal and worker capability.
+def _snapshot(journal, expected_digest, phase, code):
+    """Check a detached head before external reads. Final writes must still CAS."""
+    prior = journal.snapshot(expected_digest)
+    require(prior is not None and prior.get('phase') == phase, code)
+    require(prior.get('schema') == SCHEMA and type(prior.get('sequence')) is int
+            and prior['sequence'] > 0 and contract.digest(prior) == expected_digest, 'invalid_journal')
+    request, state = prior['request'], prior['state']
+    contract.validate_binding(prior['binding'], request, head_sha=state['current_head'])
+    require(contract.digest(state['request']) == contract.digest(request)
+            and state['terminal'] is False and state['in_flight'] is (phase != 'waiting_dependency'),
+            'invalid_journal_state')
+    return prior
 
-    No CI/reviewer executor is installed here: those choices are not offered.
-    A pending call is a reconciliation hold, never a fresh provider attempt.
-    """
+
+def _validate_ci(observed, binding):
+    require(type(observed) is dict and observed.get('schema') == 'pullfrog-ci-observation.v1'
+            and contract.digest(observed.get('binding')) == contract.digest(binding)
+            and observed.get('event') in ('pull_request', 'push')
+            and all(type(observed.get(key)) is int and observed[key] > 0
+                    for key in ('run_id', 'workflow_id', 'run_attempt'))
+            and observed.get('digest') == contract.digest({k: v for k, v in observed.items() if k != 'digest'}),
+            'invalid_ci_observation')
+
+
+def _action_snapshot(journal, expected_digest, phase, code):
+    prior = _snapshot(journal, expected_digest, phase, code)
+    artifacts = prior['artifacts']
+    intent, result = artifacts['action_intent'], artifacts['decision_v2']
+    require(intent['action'] in ('retry_ci', 'request_review')
+            and intent['action'] == result.get('next_action')
+            and intent['binding'] == prior['binding'] == result['binding']
+            and result['evidence_digest'] == artifacts['evidence']['evidence_digest']
+            and intent['decision_digest'] == contract.digest(result)
+            and intent['effect_id'] == contract.digest({k: v for k, v in intent.items() if k != 'effect_id'}),
+            'stale_action_binding')
+    _validate_ci(intent['ci'], prior['binding'])
+    return prior
+
+
+def validate_action_receipt(intent, receipt):
+    """Only an independently observed, exactly attributed effect releases a claim."""
+    if intent['action'] == 'request_review':
+        from pullfrog_standalone_actions import validate_review_receipt
+        validate_review_receipt(intent, receipt)
+        return
+    _validate_ci(receipt, intent['binding'])
+    ci = intent['ci']
+    require(intent['action'] == 'retry_ci' and ci['transient'] is True
+            and receipt['event'] == ci['event'] and receipt['workflow_id'] == ci['workflow_id'] and receipt['run_id'] == ci['run_id']
+            and receipt['run_attempt'] == ci['run_attempt'] + 1, 'ci_attempt_drift')
+
+
+def route(journal, policy, context, execution, destination, *, expected_digest, now,
+          provider=None, clock=None, actions_port=None, policy_loader=None):
+    """Collect outside the transaction, then atomically reserve the provider call."""
+    from pullfrog_standalone_effect_guard import EffectGuard
     clock = clock or time.monotonic
     start = clock()
-    def reserve(prior):
-        require(prior is not None and prior['phase'] == 'admitted', 'decision_already_started')
-        request, state = prior['request'], prior['state']
-        require(admission._authorized(request['initiator'], policy, request), 'authority_revoked')
-        require(state['cost_microusd'] <= request['budget']['max_cost_microusd']
-                and not (0 < request['budget']['max_cost_microusd'] == state['cost_microusd']), 'cost_exhausted')
-        evidence = prepare_evidence(request, state, context, execution, destination, now=now)
-        # Facts stay in code. A running dependency requires its completion event,
-        # not a provider judgment, polling tick or new scheduler.
-        ci = None
-        if actions_port is not None:
-            actions_port.current(request, state['current_head'])
-            run_id = actions_port.policy.get('ci_run_id')
-            ci = actions_port.ci(request, state['current_head'], run_id) if run_id else None
-            published = prior['artifacts'].get('publication_receipt', {}).get('result_head_sha') == state['current_head']
-            actions = actions_port.eligible(request, state['current_head'], ci, published)
-        else:
-            require(context.get('dependency_running') is not True, 'typed_dependency_required')
-            actions = ['implement_fix', 'no_action', 'ask_human']
-        prior_review = None
+    snapshot = _snapshot(journal, expected_digest, 'admitted', 'decision_already_started')
+    request, state = snapshot['request'], snapshot['state']
+    loader = policy_loader or (lambda: policy)
+    require(admission._authorized(request['initiator'], loader(), request), 'authority_revoked')
+    require(state['cost_microusd'] <= request['budget']['max_cost_microusd']
+            and not (0 < request['budget']['max_cost_microusd'] == state['cost_microusd']), 'cost_exhausted')
+    evidence = prepare_evidence(request, state, context, execution, destination, now=now)
+    artifacts = {}
+    review_source = None
+    if actions_port is not None:
+        guard = EffectGuard(request, state, snapshot['binding'], policy_loader=loader, now=now, clock=clock)
+        guard.start = start
+        actions_port = actions_port.bounded(guard)
+        actions_port.current(request, state['current_head'])
+        run_id = actions_port.policy.get('ci_run_id')
+        ci = actions_port.ci(request, state['current_head'], run_id) if run_id else None
+        published = snapshot['artifacts'].get('publication_receipt', {}).get('result_head_sha') == state['current_head']
+        actions = actions_port.eligible(request, state['current_head'], ci, published)
         if 'request_review' in actions:
             prior_review = actions_port.review(request, state['current_head'])
-            prior['artifacts']['review_digest'] = prior_review.get('evidence_digest')
-            prior['artifacts']['prior_review_id'] = prior_review.get('review_identity', {}).get('review_id', 0)
+            artifacts['review_digest'] = prior_review.get('evidence_digest')
+            artifacts['prior_review_id'] = prior_review.get('review_identity', {}).get('review_id', 0)
+            review_source = actions_port.review_runner.source_identity()
         if ci:
+            _validate_ci(ci, snapshot['binding'])
             evidence['ci_observation'] = ci
             evidence.pop('evidence_digest')
             evidence['evidence_digest'] = contract.digest(evidence)
-            prior['artifacts']['ci_dependency'] = ci
+            artifacts['ci_dependency'] = ci
+    else:
+        require(context.get('dependency_running') is not True, 'typed_dependency_required')
+        actions = ['implement_fix', 'no_action', 'ask_human']
+
+    reservation_policy = loader()
+    def reserve(prior):
+        require(admission._authorized(request['initiator'], reservation_policy, request), 'authority_revoked')
         prior['phase'] = 'decision_started'
-        prior['artifacts']['evidence'] = evidence
-        prior['artifacts']['eligible_actions'] = actions
+        prior['artifacts'].update(artifacts, evidence=evidence, eligible_actions=actions)
         return prior, dict(request=request, evidence=evidence, actions=actions)
     reserved = journal.transaction(expected_digest, reserve)
     data = reserved['output']
     request, evidence, actions = data['request'], data['evidence'], data['actions']
+    require(admission._authorized(request['initiator'], loader(), request), 'authority_revoked')
     invocation_elapsed = clock() - start
     require(math.isfinite(invocation_elapsed) and invocation_elapsed >= 0, 'decision_clock_invalid')
     invocation_now = now + math.ceil(invocation_elapsed)
@@ -297,6 +367,9 @@ def route(journal, policy, context, execution, destination, *, expected_digest, 
                       evidence_digest=evidence['evidence_digest'], provenance={'source': 'deterministic'})
     else:
         result = decision.evaluate_v2(request, evidence, eligible_actions=actions, provider=provider if invocation_now < evidence['worker']['deadline'] else None, now=invocation_now)
+    if actions_port is not None and admission._authorized(request['initiator'], loader(), request):
+        actions_port.current(request, state['current_head'])
+    completion_policy = loader()
     elapsed = clock() - start
     require(math.isfinite(elapsed) and elapsed >= invocation_elapsed, 'decision_clock_invalid')
     completed = now + math.ceil(elapsed)
@@ -305,13 +378,11 @@ def route(journal, policy, context, execution, destination, *, expected_digest, 
         state = prior['state']
         state['seconds'] = max(state['seconds'], completed - state['started_at'])
         require(prior['binding'] == evidence['binding'], 'stale_decision_binding')
-        authorized = admission._authorized(request['initiator'], policy, request)
+        authorized = admission._authorized(request['initiator'], completion_policy, request)
         active = authorized and completed < evidence['worker']['deadline'] and not state['terminal']
         action = result.get('next_action') if result['status'] == 'ok' and active else None
         prior['artifacts']['decision_v2'] = result
         plan = None
-        if actions_port is not None and active:
-            actions_port.current(request, state['current_head'])
         if action in ('retry_ci', 'request_review'):
             require(actions_port is not None, 'action_port_unavailable')
             ci = evidence.get('ci_observation')
@@ -319,6 +390,8 @@ def route(journal, policy, context, execution, destination, *, expected_digest, 
                           prior_review_digest=prior['artifacts'].get('review_digest'),
                           prior_review_id=prior['artifacts'].get('prior_review_id', 0),
                           decision_digest=contract.digest(result))
+            if action == 'request_review':
+                intent['review_source'] = review_source
             intent['effect_id'] = contract.digest(intent)
             prior['artifacts']['action_intent'] = intent
             prior['phase'] = 'action_pending'
@@ -336,7 +409,7 @@ def route(journal, policy, context, execution, destination, *, expected_digest, 
             state['in_flight'] = False
         else:
             prior['phase'] = 'terminal'
-            state.update(terminal=True, in_flight=False,
+            state.update(terminal=True, in_flight=action not in ('no_action', 'ask_human'),
                          reason=('decision_' + (action or result['status'])) if active else 'decision_expired_or_revoked')
         return prior, dict(decision=result, worker_plan=plan, merge_allowed=False,
                            capability_gaps=[] if actions_port is not None else ['actions_port_unavailable'])
@@ -350,32 +423,34 @@ def dispatch_action(journal, policy, port, *, expected_digest, now, clock=None, 
     clock = clock or time.monotonic
     started = clock()
     loader = policy_loader or (lambda: policy)
-    owned = {}
+    snapshot = _action_snapshot(journal, expected_digest, 'action_pending', 'action_requires_reconciliation')
+    guard = EffectGuard(snapshot['request'], snapshot['state'], snapshot['binding'],
+                        policy_loader=loader, now=now, clock=clock)
+    guard.start = started
+    guard.check()
+    bounded = port.bounded(guard)
+
     def reserve(prior):
-        require(prior is not None and prior['phase'] == 'action_pending', 'action_requires_reconciliation')
-        guard = EffectGuard(prior['request'], prior['state'], prior['binding'],
-                            policy_loader=loader, now=now, clock=clock)
-        guard.start = started
-        guard.check()
-        require(prior['artifacts']['action_intent']['binding'] == prior['binding'], 'stale_action_binding')
-        bounded = port.bounded(guard)
-        # All blocking destination/source reads run after this durable intent,
-        # so even failed prerequisite collection is charged and held.
+        # Persist the claim before destination reads or the first possible POST.
         prior['phase'] = 'action_started'
-        owned.update(guard=guard, port=bounded)
         return prior, dict(request=prior['request'], intent=prior['artifacts']['action_intent'])
     reserved = journal.transaction(expected_digest, reserve)
     receipt = None
     reason = None
     try:
-        owned['port'].execute(reserved['output']['request'], reserved['output']['intent'])
-        receipt = owned['port'].readback(reserved['output']['request'], reserved['output']['intent'])
+        bounded.execute(reserved['output']['request'], reserved['output']['intent'])
+        receipt = bounded.readback(reserved['output']['request'], reserved['output']['intent'])
     except Exception as error:
         reason = getattr(error, 'code', 'effect_unknown')
-    return _finish_action(journal, receipt, owned['guard'], expected_digest=reserved['journal_digest'], reason=reason)
+    return _finish_action(journal, receipt, guard, expected_digest=reserved['journal_digest'], reason=reason)
 
 
 def _finish_action(journal, receipt, guard, *, expected_digest, reason=None):
+    if receipt is not None:
+        try:
+            guard.check()
+        except contract.ContractError as error:
+            receipt, reason = None, error.code
     elapsed = guard.elapsed()
     def finish(prior):
         require(prior is not None and prior['phase'] == 'action_started', 'no_started_action')
@@ -383,6 +458,7 @@ def _finish_action(journal, receipt, guard, *, expected_digest, reason=None):
             guard.now + math.ceil(elapsed) - prior['state']['started_at'])
         if receipt is None:
             return prior, {'status': 'reconcile_required', 'reason': reason}
+        validate_action_receipt(prior['artifacts']['action_intent'], receipt)
         prior['artifacts']['action_receipt'] = receipt
         prior['phase'] = 'waiting_dependency'
         prior['state']['in_flight'] = False
@@ -400,15 +476,17 @@ def reconcile_action(journal, port, *, expected_digest, now, policy=None, policy
     from pullfrog_standalone_effect_guard import EffectGuard
     require(policy is not None or policy_loader is not None, 'live_policy_required')
     clock = clock or time.monotonic
+    started = clock()
     # No POST exists in reconciliation; nevertheless all reads need bounded
     # elapsed/deadline accounting and authoritative policy custody.
-    prior = _read(journal.path)
-    require(contract.digest(prior) == expected_digest and prior['phase'] == 'action_started', 'no_started_action')
+    prior = _action_snapshot(journal, expected_digest, 'action_started', 'no_started_action')
     guard = EffectGuard(prior['request'], prior['state'], prior['binding'],
                         policy_loader=policy_loader or (lambda: policy), now=now, clock=clock)
+    guard.start = started
     receipt = None
     reason = None
     try:
+        guard.check()
         bounded = port.bounded(guard)
         receipt = bounded.readback(prior['request'], prior['artifacts']['action_intent'])
     except Exception as error:
@@ -416,21 +494,37 @@ def reconcile_action(journal, port, *, expected_digest, now, policy=None, policy
     return _finish_action(journal, receipt, guard, expected_digest=expected_digest, reason=reason)
 
 
-def complete_ci(journal, policy, port, *, expected_digest, now):
-    """Trusted GET collector, no webhook-provided conclusions or run identities."""
+def complete_ci(journal, policy, port, *, expected_digest, now, clock=None, policy_loader=None):
+    """Collect the retained CI dependency outside the transaction, then CAS."""
+    from pullfrog_standalone_effect_guard import EffectGuard
+    clock = clock or time.monotonic
+    start = clock()
+    snapshot = _snapshot(journal, expected_digest, 'waiting_dependency', 'ci_completion_required')
+    r, s = snapshot['request'], snapshot['state']
+    artifacts = snapshot['artifacts']
+    require(artifacts['decision_v2'].get('next_action') in ('wait', 'retry_ci'), 'ci_completion_required')
+    dependency = artifacts['ci_dependency']
+    _validate_ci(dependency, snapshot['binding'])
+    loader = policy_loader or (lambda: policy)
+    guard = EffectGuard(r, s, snapshot['binding'], policy_loader=loader, now=now, clock=clock)
+    guard.start = start
+    guard.check()
+    observed = port.bounded(guard).ci(r, s['current_head'], dependency['run_id'])
+    guard.check()
+    _validate_ci(observed, snapshot['binding'])
+    require(all(observed[key] == dependency[key] for key in ('run_id', 'workflow_id', 'run_attempt', 'event')),
+            'ci_attempt_drift')
+    completion_policy = loader()
+    completed = now + math.ceil(guard.elapsed())
+
     def finish(prior):
-        require(prior is not None and prior['phase'] == 'waiting_dependency', 'ci_completion_required')
-        r, s = prior['request'], prior['state']
-        require(admission._authorized(r['initiator'], policy, r), 'authority_revoked')
-        dependency = prior['artifacts']['ci_dependency']
-        observed = port.ci(r, s['current_head'], dependency['run_id'])
-        require(observed['workflow_id'] == dependency['workflow_id']
-                and observed['run_attempt'] == dependency['run_attempt'], 'ci_attempt_drift')
+        require(admission._authorized(r['initiator'], completion_policy, r), 'authority_revoked')
         if observed['status'] != 'completed':
             return prior, {'status': 'waiting'}
         event = dict(kind='ci_completed', delivery_id='ci:' + observed['digest'],
                      head_sha=s['current_head'], observation=observed)
-        reduced = admission.evaluate(r, event, policy, s, now=now)
+        reduced = admission.evaluate(r, event, completion_policy, prior['state'], now=completed)
+        reduced['state']['seconds'] = max(s['seconds'], completed - s['started_at'])
         prior.update(state=reduced['state'], binding=reduced['binding'])
         if reduced['action'] == 'decide':
             prior['phase'] = 'admitted'

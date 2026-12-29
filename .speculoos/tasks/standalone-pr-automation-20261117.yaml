@@ -89,3 +89,14 @@ hosted_review_5989789210_source:
     - actual Decision transport and relay enforce original aggregate worker deadline before SDK
     - Python and Node reject unsafe integers instead of receipting rounded evidence
   live_effects: none; publication, activation, provider execution and merge not performed
+runtime_integration_source:
+  scope: Source integration and normal checks only. Stop after review.
+  validation:
+    - Direct Decision admission and bounded outcome retention with an isolated transport
+    - Store and SQLite recovery, fresh authorization and effect reconciliation
+    - Independent worker profile, cleanup, publication and review evidence
+    - Linux relay and Python contract CI on the exact candidate
+  holds:
+    - Hosted storage, resource enforcement, provider and publisher qualification
+    - Protected serving source, independent readback and a finite pilot
+    - No merge, credential change, deployment or automatic activation

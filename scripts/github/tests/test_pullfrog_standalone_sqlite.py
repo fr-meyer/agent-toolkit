@@ -1,5 +1,6 @@
 """Real file/independent connection tests; no hosted qualification claim."""
 import concurrent.futures
+from contextlib import closing
 import copy
 import os
 from pathlib import Path
@@ -37,7 +38,7 @@ class SQLiteTests(unittest.TestCase):
         original = copy.deepcopy(self.b.records)
         self.b = self.reopen()
         self.assertEqual(self.b.records, original)
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             self.assertEqual(db.execute('SELECT receipt FROM journal').fetchone()[0], core.canonical(original[0]))
         def change(p):
             p['state']['seconds'] += 1
@@ -100,14 +101,14 @@ class SQLiteTests(unittest.TestCase):
         with self.assertRaisesRegex(core.StoreError, 'accounting_rollback'):
             self.store(rollback).transaction(first['journal_digest'], rollback)
         self.assertEqual(self.reopen().records, original)
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             db.execute('DELETE FROM journal')
         with self.assertRaisesRegex(core.StoreError, 'history_head_mismatch'):
             self.reopen()
 
     def test_corrupt_bytes(self):
         self.seed()
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             db.execute('UPDATE journal SET receipt=?', (b'{}',))
         with self.assertRaises(core.StoreError):
             self.b.read()
@@ -130,7 +131,7 @@ class SQLiteTests(unittest.TestCase):
     def test_insert_and_head_update_are_atomic(self):
         first = self.seed()
         before = self.b.records
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("CREATE TRIGGER reject_head BEFORE UPDATE ON metadata BEGIN SELECT RAISE(ABORT, 'failure'); END")
         def tick(p):
             p['state']['seconds'] += 1
@@ -169,6 +170,15 @@ class ControllerSQLiteTests(fixtures.ControllerAdapterTests):
         self.path = Path(tmp.name) / 'controller.sqlite'
         self.backend = sql.SQLiteBackend(self.path, self.f.request['repository_slug'], self.f.request['pr_number'], create=True)
         self.adapter = sql.ControllerAdapter(self.backend)
+
+    def restart(self, generation=1):
+        self.backend = sql.SQLiteBackend(self.path, self.f.request['repository_slug'], self.f.request['pr_number'])
+        super().restart(generation)
+
+    def check_outside_transaction(self):
+        with closing(sqlite3.connect(self.path, timeout=0)) as db:
+            db.execute('BEGIN IMMEDIATE')
+            db.rollback()
 
     def test_restart_second_attempt_artifacts(self):
         second = self.successor()

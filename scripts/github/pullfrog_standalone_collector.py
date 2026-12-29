@@ -5,6 +5,9 @@ Injected client must implement bounded authenticated get(path), graphql(query,va
 like pullfrog_cloud_coordinator.GitHubReadClient. Collector never accepts raw events.
 """
 import copy
+import base64
+import binascii
+import hashlib
 import pullfrog_review_contract as review
 from pullfrog_standalone_contract import ContractError, binding, validate_request
 from pullfrog_standalone_review import normalize
@@ -12,9 +15,68 @@ from pullfrog_standalone_review import normalize
 THREAD_QUERY = review.THREAD_QUERY.replace(
     "author { login }", "author { login ... on User { databaseId } ... on Bot { databaseId } __typename }")
 
+REF_QUERY = """query StandaloneReviewRef($owner: String!, $name: String!, $tag: String!, $branch: String!) {
+  repository(owner: $owner, name: $name) {
+    nameWithOwner
+    tag: ref(qualifiedName: $tag) { prefix name target { __typename oid } }
+    branch: ref(qualifiedName: $branch) { prefix name }
+  }
+}"""
+
 
 def _fail(code):
     raise ContractError(code)
+
+
+def verify_review_source(client, source):
+    """Verify the actual workflow, commit and both namespaces before dispatch."""
+    slug = source['repository_slug']
+    prefix = '/repos/' + slug
+    path = source['workflow_path']
+    workflow = client.get(f"{prefix}/actions/workflows/{source['workflow_id']}")
+    if not (type(workflow) is dict and type(workflow.get('id')) is int
+            and workflow['id'] == source['workflow_id'] and workflow.get('path') == path
+            and workflow.get('state') == 'active'):
+        _fail('review_workflow_unavailable')
+    blob = client.get(f"{prefix}/contents/{path}?ref={source['sha']}")
+    if not (type(blob) is dict and blob.get('path') == path and blob.get('type') == 'file'
+            and blob.get('encoding') == 'base64' and type(blob.get('content')) is str
+            and len(blob['content']) <= 65536 and type(blob.get('size')) is int):
+        _fail('invalid_review_workflow_blob')
+    try:
+        raw = base64.b64decode(blob['content'].replace('\n', ''), validate=True)
+    except (binascii.Error, ValueError):
+        _fail('invalid_review_workflow_blob')
+    if len(raw) != blob['size'] or hashlib.sha256(raw).hexdigest() != source['workflow_sha256']:
+        _fail('review_workflow_bytes_changed')
+    owner, name = slug.split('/')
+    tag_name = source['ref'].removeprefix('tags/')
+    result = client.graphql(REF_QUERY, dict(owner=owner, name=name, tag='refs/tags/' + tag_name,
+                                           branch='refs/heads/' + tag_name))
+    if type(result) is not dict or result.get('errors') or type(result.get('data')) is not dict:
+        _fail('review_namespace_unverified')
+    repo = result['data'].get('repository')
+    if not (type(repo) is dict and repo.get('nameWithOwner') == slug
+            and 'branch' in repo and repo['branch'] is None
+            and repo.get('tag') == dict(prefix='refs/tags/', name=tag_name,
+                target={'__typename': 'Commit', 'oid': source['sha']})):
+        _fail('review_namespace_unverified')
+
+
+def verify_review_run(run, source, effect_id, run_id):
+    """Dispatch runs execute the serving commit, not the PR's head commit."""
+    if not (type(run) is dict and type(run.get('id')) is int and run['id'] == run_id
+            and type(run.get('run_attempt')) is int and run['run_attempt'] == 1
+            and type(run.get('workflow_id')) is int and run['workflow_id'] == source['workflow_id']
+            and run.get('event') == 'workflow_dispatch' and run.get('path') == source['workflow_path']
+            and run.get('head_sha') == source['sha'] and run.get('head_branch') == source['ref'][5:]
+            and run.get('display_title') == 'standalone-review-' + effect_id
+            and run.get('status') == 'completed' and run.get('conclusion') == 'success'
+            and all(type(run.get(key)) is dict and run[key].get('full_name') == source['repository_slug']
+                    for key in ('repository', 'head_repository'))
+            and all(type(run.get(key)) is dict and type(run[key].get('id')) is int
+                    and run[key]['id'] == source['dispatch_actor_id'] for key in ('actor', 'triggering_actor'))):
+        _fail('review_run_identity_mismatch')
 
 
 def _rest(client, path, *, checks=False):
