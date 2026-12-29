@@ -136,6 +136,35 @@ class CaptionSelectionTests(unittest.TestCase):
         self.assertEqual([("en", "automatic")], calls)
 
 
+class CaptionEntityTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.archive = load_module()
+
+    def test_preserve_spoken_entity_name(self) -> None:
+        raw = (
+            b"WEBVTT\n\n00:00:01.200 --> 00:00:03.800\n"
+            b"Type &amp;nbsp; between the words.\n"
+        )
+        expected = "Type &nbsp; between the words."
+        self.assertEqual(self.archive.parse_vtt_bytes(raw), ([expected], [("00:00:01.200", expected)]))
+
+    def test_preserve_entity_only_cue_and_timestamp(self) -> None:
+        raw = (
+            b"WEBVTT\n\n00:00:05.000 --> 00:00:06.000\n<i>&amp;nbsp;</i>\n\n"
+            b"00:00:06.500 --> 00:00:08.000\nNext example.\n"
+        )
+        self.assertEqual(
+            self.archive.parse_vtt_bytes(raw),
+            (["&nbsp;", "Next example."], [("00:00:05.000", "&nbsp;"), ("00:00:06.500", "Next example.")]),
+        )
+
+    def test_genuine_nonbreaking_spaces_and_formatting(self) -> None:
+        self.assertEqual(self.archive.clean_text("<b>North</b>&nbsp; &#160;\u00a0 South"), "North South")
+
+    def test_other_escaped_entities_remain_single_pass(self) -> None:
+        self.assertEqual(self.archive.clean_text("Tea &amp; coffee, literal &amp;amp;"), "Tea & coffee, literal &amp;")
+
+
 class MetadataOnlyArchiveTests(unittest.TestCase):
     def setUp(self) -> None:
         self.module = load_module()
