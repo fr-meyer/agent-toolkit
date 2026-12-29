@@ -32,7 +32,15 @@ tar -xzf "$tmp_dir/$archive_name" -C "$tmp_dir" actionlint
   "$repo_root/templates/starter-workflows/pullfrog-review-fallback.yml" \
   "$repo_root/.github/workflows/pullfrog-review-fallback.yml" \
   "$repo_root/templates/starter-workflows/pullfrog-cloud-remediation-loop.yml" \
-  "$repo_root/.github/workflows/pullfrog-cloud-remediation-loop.yml"
+  "$repo_root/.github/workflows/pullfrog-cloud-remediation-loop.yml" \
+  "$repo_root/templates/starter-workflows/pullfrog-standalone-admission.yml" \
+  "$repo_root/.github/workflows/pullfrog-standalone-admission.yml" \
+  "$repo_root/templates/starter-workflows/pullfrog-standalone-ci.yml" \
+  "$repo_root/.github/workflows/pullfrog-standalone-ci.yml" \
+  "$repo_root/templates/starter-workflows/speculoos-trusted-canary.yml" \
+  "$repo_root/.github/workflows/speculoos-trusted-canary.yml" \
+  "$repo_root/templates/starter-workflows/speculoos.yml" \
+  "$repo_root/.github/workflows/speculoos.yml"
 
 policy_tests=(
   "$repo_root/scripts/github/tests/test_pullfrog_cloud_coordinator_workflow_policy.py"

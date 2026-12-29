@@ -126,8 +126,10 @@ class PullfrogCloudCoordinatorWorkflowPolicyTests(unittest.TestCase):
         self.assertNotIn("coderabbit", serving_text.lower())
         self.assertNotIn("mergeguez review", serving_text.lower())
         self.assertIn("Pullfrog-native repository-wide auto-merge remains disabled", bootstrap)
-        self.assertIn("except exactly `main` or `master`", bootstrap)
-        self.assertIn("independently refreshes app-bound exact-head review", bootstrap)
+        self.assertIn("The standalone atomic protocol is limited to `dev`", bootstrap)
+        self.assertIn("Stable promotion requires a separate owner-authorized PR", bootstrap)
+        self.assertIn("no merge job or contents-write grant", bootstrap)
+        self.assertNotIn("auto_merge_eligible:", remediation)
 
 
 if __name__ == "__main__":

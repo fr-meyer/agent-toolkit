@@ -60,7 +60,9 @@ def _git_bytes(repo: Path, *args: str, check: bool = True) -> subprocess.Complet
 
 
 def _head_blob(repo: Path, relative: str) -> bytes | None:
-    entries = _git_bytes(repo, "ls-tree", "-r", "-z", "HEAD", "--", relative).stdout
+    entries = _git_bytes(
+        repo, "--literal-pathspecs", "ls-tree", "-r", "-z", "HEAD", "--", relative
+    ).stdout
     matching = []
     for entry in entries.split(b"\x00"):
         if not entry:
@@ -147,8 +149,11 @@ def _packet_changed_files(text: str) -> list[str]:
 
 
 def _changed_files(repo: Path, base_ref: str) -> list[str]:
-    output = _git(repo, "diff", "--no-renames", "--name-only", f"origin/{base_ref}...HEAD").stdout
-    return sorted({line for line in output.splitlines() if line})
+    output = _git_bytes(repo, "diff", "--no-renames", "--name-only", "-z", f"origin/{base_ref}...HEAD").stdout
+    try:
+        return sorted({path.decode("utf-8") for path in output.split(b"\x00") if path})
+    except UnicodeDecodeError as exc:
+        raise ContractError("changed path is not UTF-8") from exc
 
 
 def _per_pr_task(repo: Path, base_ref: str, changed: list[str]) -> tuple[str, str]:
@@ -167,7 +172,12 @@ def _per_pr_task(repo: Path, base_ref: str, changed: list[str]) -> tuple[str, st
 
 
 def _added_diff(repo: Path, base_ref: str) -> str:
-    output = _git(repo, "diff", "--no-ext-diff", "--no-color", "--unified=0", f"origin/{base_ref}...HEAD").stdout
+    raw = _git_bytes(repo, "diff", "--no-ext-diff", "--no-color", "--unified=0",
+                     f"origin/{base_ref}...HEAD").stdout
+    try:
+        output = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ContractError("added diff is not UTF-8") from exc
     added: list[str] = []
     in_hunk = False
     for line in output.splitlines():
@@ -244,8 +254,14 @@ def validate(args: argparse.Namespace) -> dict[str, Any]:
             raise ContractError("manifest mode requires an explicit task id")
         if args.task_source == "per-pr" and args.expected_head_repo.casefold() != args.repo_slug.casefold():
             raise ContractError("per-PR evidence requires a same-repository head")
+        if args.task_source == "per-pr" and args.expected_base_ref.casefold() in {"main", "master"}:
+            raise ContractError("per-PR evidence forbids stable base refs")
+        if args.task_source == "per-pr" and (not args.trusted_repo or not args.expected_trusted_sha):
+            raise ContractError("per-PR evidence requires a trusted checkout and its exact SHA")
         if not SHA_RE.fullmatch(args.expected_head_sha) or not SHA_RE.fullmatch(args.expected_base_sha):
             raise ContractError("head and base must be full lowercase commit SHAs")
+        if args.task_source == "per-pr" and not SHA_RE.fullmatch(args.expected_trusted_sha):
+            raise ContractError("trusted checkout must have a full lowercase commit SHA")
 
         head = _git(repo, "rev-parse", "HEAD").stdout.strip()
         base = _git(repo, "rev-parse", f"refs/remotes/origin/{args.expected_base_ref}").stdout.strip()
@@ -299,11 +315,18 @@ def validate(args: argparse.Namespace) -> dict[str, Any]:
         docs_ok = all(path in docs_refs for path in docs_changed)
         record("documentation_impact", docs_ok, f"changed_docs={len(docs_changed)}")
 
-        trusted_repo = Path(args.trusted_repo).resolve() if args.trusted_repo else repo
+        trusted_repo = Path(args.trusted_repo).resolve() if args.task_source == "per-pr" else repo
+        if args.task_source == "per-pr":
+            if trusted_repo == repo:
+                raise ContractError("per-PR workflow identity cannot trust the candidate checkout")
+            trusted_head = _git(trusted_repo, "rev-parse", "HEAD").stdout.strip()
+            record("exact_trusted_identity", trusted_head == args.expected_trusted_sha,
+                   f"trusted_head={trusted_head}")
         manifest_json = json.loads(_regular_text(trusted_repo, "templates/repo-workflow-materialization-manifest.json"))
+        workflow_name = "speculoos-trusted-canary.yml" if args.task_source == "per-pr" else "speculoos.yml"
         mapping = {
-            "source": "templates/starter-workflows/speculoos-trusted-canary.yml",
-            "target": ".github/workflows/speculoos-trusted-canary.yml",
+            "source": f"templates/starter-workflows/{workflow_name}",
+            "target": f".github/workflows/{workflow_name}",
         }
         template = _regular_text(trusted_repo, mapping["source"])
         live = _regular_text(trusted_repo, mapping["target"])
@@ -323,7 +346,8 @@ def validate(args: argparse.Namespace) -> dict[str, Any]:
         scan_ok = not secret_hits and not unscannable
         detail = f"hits={','.join(sorted(secret_hits)) or 'none'} unscannable={len(unscannable)}"
         record("private_data_scan", scan_ok, detail)
-    except (ContractError, json.JSONDecodeError, OSError, subprocess.CalledProcessError) as exc:
+    except (ContractError, UnicodeDecodeError, json.JSONDecodeError, OSError,
+            subprocess.CalledProcessError) as exc:
         blockers.append(f"contract_error: {exc}")
         checks.append({"name": "contract_error", "status": "failed", "detail": str(exc)})
 
@@ -346,6 +370,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--repo", default=".")
     parser.add_argument("--trusted-repo")
+    parser.add_argument("--expected-trusted-sha", default="")
     parser.add_argument("--repo-slug", required=True)
     parser.add_argument("--expected-head-repo", default="")
     parser.add_argument("--task")

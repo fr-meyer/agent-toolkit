@@ -1,6 +1,7 @@
 name: PR automation dogfood
 
 on:
+  workflow_dispatch:
   pull_request:
     branches:
       - '**'
@@ -16,6 +17,11 @@ on:
       - 'templates/reusable-workflows/pr-automation-dogfood-reusable.yml'
       - 'templates/starter-workflows/pr-automation-dogfood-pr-trigger.yml'
       - 'templates/starter-workflows/pullfrog*.yml'
+      - '.github/workflows/cross-repo-workflow-updater-*.yml'
+      - 'templates/reusable-workflows/cross-repo-workflow-updater-reusable.yml'
+      - 'templates/starter-workflows/cross-repo-workflow-updater-*.yml'
+      - 'templates/cross-repo-workflow-distribution-manifest.json'
+      - 'scripts/github/cross_repo_workflow_updater.py'
       - 'scripts/github/pr_automation_dogfood.py'
       - 'scripts/github/pullfrog_*.py'
       - 'scripts/github/validate_pullfrog_workflow.sh'

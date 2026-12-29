@@ -18,6 +18,7 @@ A = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(A)
 
 HEAD, BASE, SOURCE_SHA = "a" * 40, "b" * 40, "c" * 40
+HEAD_REF = "test/speculoos-shadow-public-canary"
 NOW = datetime.datetime(2026, 11, 6, 12, 0, tzinfo=datetime.timezone.utc)
 
 
@@ -40,13 +41,15 @@ class BindingTest(unittest.TestCase):
         self.addCleanup(self.signed_source.stop)
         self.report = {"schema": "agent-toolkit-speculoos-pr-contract/v1", "status": "ok",
                        "repository": A.REPO, "task": "public-canary", "task_source": "per-pr",
-                       "head_ref": "test/public-canary", "head_sha": HEAD,
+                       "head_ref": HEAD_REF, "head_sha": HEAD,
                        "base_ref": "dev", "base_sha": BASE,
                        "checks": [{"name": name, "status": "passed"} for name in sorted(A.REQUIRED_CHECKS)],
                        "blockers": []}
+        trusted = next(row for row in self.report["checks"] if row["name"] == "exact_trusted_identity")
+        trusted["detail"] = f"trusted_head={SOURCE_SHA}"
         self.report_raw = A._canonical(self.report) + b"\n"
         self.attestation = A.produce(self.report_raw, repository_id=42, pr_number=106,
-                                     head_ref="test/public-canary", head_sha=HEAD,
+                                     head_ref=HEAD_REF, head_sha=HEAD,
                                      base_ref="dev", base_sha=BASE, source_sha=SOURCE_SHA,
                                      run_id=111, run_attempt=1)
         self.raw = zipped(self.report_raw, A._canonical(self.attestation) + b"\n")
@@ -55,17 +58,17 @@ class BindingTest(unittest.TestCase):
                          "expires_at": time_at(3600),
                          "workflow_run": {"id": 111, "repository_id": 42,
                                           "head_repository_id": 42,
-                                          "head_branch": "test/public-canary",
+                                          "head_branch": HEAD_REF,
                                           "head_sha": HEAD}}
         self.run = {"id": 111, "run_attempt": 1, "event": "pull_request_target",
                     "path": A.WORKFLOW_PATH, "head_sha": HEAD,
-                    "head_branch": "test/public-canary",
+                    "head_branch": HEAD_REF,
                     "status": "completed", "conclusion": "success",
                     "created_at": time_at(-120), "run_started_at": time_at(-120),
                     "updated_at": time_at(-60),
                     "repository": {"id": 42, "full_name": A.REPO}}
         self.pr = {"number": 106, "state": "open",
-                   "head": {"ref": "test/public-canary", "sha": HEAD, "repo": {"id": 42}},
+                   "head": {"ref": HEAD_REF, "sha": HEAD, "repo": {"id": 42}},
                    "base": {"ref": "dev", "sha": BASE, "repo": {"id": 42}}}
         self.check = {"id": 333, "name": A.CHECK_NAME, "head_sha": HEAD,
                       "status": "completed", "conclusion": "success",
@@ -125,21 +128,43 @@ class BindingTest(unittest.TestCase):
             report = dict(self.report, **{field: value})
             with self.assertRaises(A.EvidenceError):
                 A.produce(A._canonical(report), repository_id=42, pr_number=106,
-                          head_ref="test/public-canary", head_sha=HEAD, base_ref="dev",
+                          head_ref=HEAD_REF, head_sha=HEAD, base_ref="dev",
                           base_sha=BASE, source_sha=SOURCE_SHA, run_id=111, run_attempt=1)
         report = dict(self.report, checks=self.report["checks"][:-1])
         with self.assertRaisesRegex(A.EvidenceError, "speculoos_contract_not_clean"):
             A.produce(A._canonical(report), repository_id=42, pr_number=106,
-                      head_ref="test/public-canary", head_sha=HEAD,
+                      head_ref=HEAD_REF, head_sha=HEAD,
                       base_ref="dev", base_sha=BASE, source_sha=SOURCE_SHA,
                       run_id=111, run_attempt=1)
 
     def test_producer_rejects_revision_mismatch(self):
         with self.assertRaisesRegex(A.EvidenceError, "contract_revision_mismatch"):
             A.produce(self.report_raw, repository_id=42, pr_number=106,
-                      head_ref="test/public-canary", head_sha="d" * 40,
+                      head_ref=HEAD_REF, head_sha="d" * 40,
                       base_ref="dev", base_sha=BASE, source_sha=SOURCE_SHA,
                       run_id=111, run_attempt=1)
+
+    def test_producer_requires_exact_trusted_checkout_evidence(self):
+        others = [row for row in self.report["checks"] if row["name"] != "exact_trusted_identity"]
+        trusted = {"name": "exact_trusted_identity", "status": "passed"}
+        for rows, reason in (
+            (others, "speculoos_contract_not_clean"),
+            (others + [others[0]], "speculoos_contract_not_clean"),
+            (others + [dict(trusted, status="failed")], "speculoos_contract_not_clean"),
+            (others + [trusted], "contract_trusted_source_mismatch"),
+            (others + [dict(trusted, detail=f"trusted_head={HEAD}")], "contract_trusted_source_mismatch"),
+        ):
+            with self.subTest(rows=rows), self.assertRaisesRegex(A.EvidenceError, reason):
+                A.produce(A._canonical(dict(self.report, checks=rows)), repository_id=42,
+                          pr_number=106, head_ref=HEAD_REF, head_sha=HEAD, base_ref="dev",
+                          base_sha=BASE, source_sha=SOURCE_SHA, run_id=111, run_attempt=1)
+
+    def test_producer_rejects_non_canary_branch_even_when_report_agrees(self):
+        for ref in ("test/public-canary", "feat/example", "main"):
+            with self.subTest(ref=ref), self.assertRaisesRegex(A.EvidenceError, "invalid_run_binding_identity"):
+                A.produce(A._canonical(dict(self.report, head_ref=ref)), repository_id=42,
+                          pr_number=106, head_ref=ref, head_sha=HEAD, base_ref="dev",
+                          base_sha=BASE, source_sha=SOURCE_SHA, run_id=111, run_attempt=1)
 
     def test_stale_or_wrong_live_pr_fails(self):
         for section, field, value in (("head", "sha", "d" * 40), ("base", "sha", "d" * 40),
@@ -176,7 +201,7 @@ class BindingTest(unittest.TestCase):
                    run_attempt=2)
         report = self.report_raw
         attestation = A.produce(report, repository_id=42, pr_number=106,
-                                head_ref="test/public-canary", head_sha=HEAD,
+                                head_ref=HEAD_REF, head_sha=HEAD,
                                 base_ref="dev", base_sha=BASE, source_sha=SOURCE_SHA,
                                 run_id=111, run_attempt=2)
         raw = zipped(report, A._canonical(attestation) + b"\n")

@@ -3,12 +3,8 @@
   "description": "Maps canonical workflow source assets under templates/ to their materialized live repo-local .github/workflows copies.",
   "workflows": [
     {
-      "source": "templates/reusable-workflows/coderabbit-pr-automation.yml",
-      "target": ".github/workflows/coderabbit-pr-automation.yml"
-    },
-    {
-      "source": "templates/starter-workflows/coderabbit-pr-comment-trigger.yml",
-      "target": ".github/workflows/coderabbit-pr-comment-trigger.yml"
+      "source": "templates/starter-workflows/repository-similarity-preflight-ci.yml",
+      "target": ".github/workflows/repository-similarity-preflight-ci.yml"
     },
     {
       "source": "templates/reusable-workflows/sync-starter-workflow-template-refs-reusable.yml",
@@ -53,6 +49,18 @@
     {
       "source": "templates/starter-workflows/pullfrog-cloud-remediation-loop.yml",
       "target": ".github/workflows/pullfrog-cloud-remediation-loop.yml"
+    },
+    {
+      "source": "templates/starter-workflows/speculoos.yml",
+      "target": ".github/workflows/speculoos.yml"
+    },
+    {
+      "source": "templates/starter-workflows/pullfrog-standalone-admission.yml",
+      "target": ".github/workflows/pullfrog-standalone-admission.yml"
+    },
+    {
+      "source": "templates/starter-workflows/pullfrog-standalone-ci.yml",
+      "target": ".github/workflows/pullfrog-standalone-ci.yml"
     },
     {
       "source": "templates/starter-workflows/speculoos-trusted-canary.yml",

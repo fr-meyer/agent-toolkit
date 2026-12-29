@@ -7,8 +7,12 @@ import datetime
 import hashlib
 import io
 import json
+import os
+import shlex
 import subprocess
+import sys
 import tempfile
+import textwrap
 import unittest
 import zipfile
 from unittest import mock
@@ -72,6 +76,15 @@ class PerPrContractTest(unittest.TestCase):
         self.git("commit", "-q", "-m", "trusted base")
         self.base = self.git("rev-parse", "HEAD")
         self.git("update-ref", "refs/remotes/origin/dev", self.base)
+        self.trusted = Path(self.temp.name) / "trusted"
+        subprocess.run(["git", "clone", "-q", "--no-hardlinks", str(self.repo), str(self.trusted)], check=True)
+        self.trusted_git("checkout", "-q", "-b", "main")
+        producer = "scripts/github/pullfrog_speculoos_attestation.py"
+        (self.trusted / producer).write_bytes((SOURCE / producer).read_bytes())
+        self.trusted_git("add", producer)
+        self.trusted_git("-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                         "commit", "-q", "-m", "trusted validator and producer")
+        self.source_sha = self.trusted_git("rev-parse", "HEAD")
         self.git("checkout", "-q", "-b", HEAD_REF)
         self.write(DOC, "# Canary\n\nPublic mention evidence.\n")
         self.write(TASK_PATH, f"id: {TASK}\nbranch: {HEAD_REF}\nbase_branch: dev\ndelivery_policy:\n  mode: inherit_branch_policy\n")
@@ -82,6 +95,9 @@ class PerPrContractTest(unittest.TestCase):
     def git(self, *args):
         result = subprocess.run(["git", "-C", str(self.repo), *args], check=True, capture_output=True, text=True)
         return result.stdout.strip()
+
+    def trusted_git(self, *args):
+        return subprocess.check_output(["git", "-C", str(self.trusted), *args], text=True).strip()
 
     def write(self, relative, content):
         path = self.repo / relative
@@ -110,7 +126,8 @@ Feature PRs target `dev`. Release/promotion PRs target `main`.
         self.git("commit", "-q", "-m", "candidate")
 
     def report(self, **overrides):
-        args = dict(repo=str(self.repo), trusted_repo=None, repo_slug="example/agent-toolkit",
+        args = dict(repo=str(self.repo), trusted_repo=str(self.trusted),
+                    expected_trusted_sha=self.source_sha, repo_slug="example/agent-toolkit",
                     expected_head_repo="example/agent-toolkit", task=None,
                     task_source="per-pr", expected_head_ref=HEAD_REF,
                     expected_head_sha=self.git("rev-parse", "HEAD"),
@@ -127,7 +144,9 @@ Feature PRs target `dev`. Release/promotion PRs target `main`.
         report = self.report()
         self.assertEqual(report["status"], "ok", report)
         self.assertEqual(report["task"], TASK)
-        self.assertEqual(len(report["checks"]), 11)
+        self.assertEqual({row["name"] for row in report["checks"]}, attestation.REQUIRED_CHECKS)
+        self.assertIn({"name": "exact_trusted_identity", "status": "passed",
+                       "detail": f"trusted_head={self.source_sha}"}, report["checks"])
 
     def test_real_validator_report_roundtrips_through_run_and_head_check(self):
         report = self.report(repo_slug=attestation.REPO,
@@ -135,7 +154,7 @@ Feature PRs target `dev`. Release/promotion PRs target `main`.
         self.assertEqual(report["status"], "ok", report)
         report_raw = attestation._canonical(report) + b"\n"
         head_sha = self.git("rev-parse", "HEAD")
-        source_sha = "c" * 40
+        source_sha = self.source_sha
         binding = attestation.produce(
             report_raw, repository_id=42, pr_number=106,
             head_ref=HEAD_REF, head_sha=head_sha, base_ref="dev",
@@ -319,11 +338,19 @@ Feature PRs target `dev`. Release/promotion PRs target `main`.
         workflow = (SOURCE / "templates/starter-workflows/speculoos-trusted-canary.yml").read_text()
         self.assertIn("pull_request_target:", workflow)
         self.assertIn("startsWith(github.event.pull_request.head.ref, 'test/speculoos-shadow-')", workflow)
-        self.assertIn("ref: ${{ github.sha }}", workflow)
+        self.assertIn("ref: ${{ steps.authority.outputs.sha }}", workflow)
         self.assertIn("path: trusted", workflow)
-        self.assertIn("path: candidate", workflow)
+        self.assertEqual(workflow.count("uses: actions/checkout@"), 1)
+        self.assertIn("persist-credentials: false", workflow)
+        self.assertIn("git init --quiet --bare --initial-branch=pr candidate", workflow)
+        self.assertIn('github.event.pull_request.head.repo.id == github.event.repository.id', workflow)
+        self.assertIn("github.event.repository.default_branch == 'main'", workflow)
+        self.assertIn('github.event.pull_request.base.repo.id == github.event.repository.id', workflow)
+        self.assertEqual(workflow.count("EXPECTED_TRUSTED_SHA: ${{ steps.authority.outputs.sha }}"), 2)
+        self.assertIn("SOURCE_SHA: ${{ steps.authority.outputs.sha }}", workflow)
         self.assertIn("python -I trusted/scripts/github/speculoos_per_pr_contract.py", workflow)
         self.assertIn("--trusted-repo trusted", workflow)
+        self.assertIn('--expected-trusted-sha "$EXPECTED_TRUSTED_SHA"', workflow)
         self.assertIn("--task-source per-pr", workflow)
         self.assertIn("contents: read", workflow)
         self.assertIn("id-token: write", workflow)
@@ -332,24 +359,77 @@ Feature PRs target `dev`. Release/promotion PRs target `main`.
         self.assertNotIn("checks: write", workflow)
         self.assertNotIn("pull-requests: write", workflow)
         self.assertNotIn("scripts/github/validate_pullfrog_workflow.sh", workflow)
-        self.assertEqual(workflow, (SOURCE / ".github/workflows/speculoos-trusted-canary.yml").read_text())
+        template = "templates/starter-workflows/speculoos-trusted-canary.yml"
+        live = ".github/workflows/speculoos-trusted-canary.yml"
+        self.assertEqual((SOURCE / template).read_bytes(), (SOURCE / live).read_bytes())
+        manifest = json.loads((SOURCE / "templates/repo-workflow-materialization-manifest.json").read_text())
+        self.assertIn({"source": template, "target": live}, manifest["workflows"])
 
     def test_workflow_materialization_is_read_from_separate_trusted_revision(self):
-        trusted = Path(self.temp.name) / "trusted"
-        subprocess.run(["git", "clone", "-q", "--no-hardlinks", str(self.repo), str(trusted)], check=True)
-        self.assertEqual(self.report(trusted_repo=str(trusted))["status"], "ok")
-        manifest = trusted / "templates/repo-workflow-materialization-manifest.json"
-        manifest.write_text('{"workflows": []}\n', encoding="utf-8")
-        subprocess.run(["git", "-C", str(trusted), "config", "user.email", "test@example.invalid"], check=True)
-        subprocess.run(["git", "-C", str(trusted), "config", "user.name", "Test"], check=True)
-        subprocess.run(["git", "-C", str(trusted), "add", "-A"], check=True)
-        subprocess.run(["git", "-C", str(trusted), "commit", "-q", "-m", "change trusted manifest"], check=True)
-        self.assert_blocked("workflow_materialization", trusted_repo=str(trusted))
         self.assertEqual(self.report()["status"], "ok")
+        self.assert_blocked("cannot trust the candidate", trusted_repo=str(self.repo))
+        self.assert_blocked("exact_trusted_identity", expected_trusted_sha=self.base)
+        manifest = self.trusted / "templates/repo-workflow-materialization-manifest.json"
+        manifest.write_text('{"workflows": []}\n', encoding="utf-8")
+        # The validator reads the committed tree, never the mutable worktree.
+        self.assertEqual(self.report()["status"], "ok")
+        self.trusted_git("add", "-A")
+        self.trusted_git("-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                         "commit", "-q", "-m", "change trusted manifest")
+        self.assert_blocked("workflow_materialization", expected_trusted_sha=self.trusted_git("rev-parse", "HEAD"))
+
+    def test_workflow_commands_validate_bare_objects_and_bind_the_default_branch(self):
+        # Route the public Git URL only to this fixture. No network protocols,
+        # credentials, Actions calls or signing keys are needed for the replay.
+        root = Path(self.temp.name)
+        self.trusted_git("fetch", "-q", str(self.repo), "HEAD:refs/pull/106/head")
+        head = self.git("rev-parse", "HEAD")
+        env = {
+            "PATH": os.environ["PATH"], "HOME": str(root), "TMPDIR": str(root),
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_ALLOW_PROTOCOL": "file", "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": f"url.{self.trusted.as_uri()}.insteadOf",
+            "GIT_CONFIG_VALUE_0": "https://github.com/fr-meyer/agent-toolkit.git",
+            "GITHUB_WORKFLOW_REF": f"{attestation.REPO}/{attestation.WORKFLOW_PATH}@refs/heads/main",
+            "GITHUB_WORKFLOW_SHA": self.source_sha, "GITHUB_REPOSITORY": attestation.REPO,
+            "GITHUB_OUTPUT": str(root / "outputs"), "GITHUB_RUN_ID": "111",
+            "GITHUB_RUN_ATTEMPT": "1", "REPOSITORY_ID": "42", "PR_NUMBER": "106",
+            "EXPECTED_HEAD_REPO": attestation.REPO, "EXPECTED_TRUSTED_SHA": self.source_sha,
+            "SOURCE_SHA": self.source_sha,
+        }
+        for key, value in (("HEAD_REF", HEAD_REF), ("HEAD_SHA", head),
+                           ("BASE_REF", "dev"), ("BASE_SHA", self.base)):
+            env[key] = env["EXPECTED_" + key] = value
+        workflow = (SOURCE / attestation.WORKFLOW_PATH).read_text()
+
+        def step(name, *, blocked=False, **changes):
+            section = workflow.split("      - name: " + name, 1)[1].split("\n      - name:", 1)[0]
+            shell = textwrap.dedent(section.split("        run: |\n", 1)[1])
+            shell = shell.replace("python -I ", shlex.quote(sys.executable) + " -I ")
+            result = subprocess.run(["bash", "-c", shell], cwd=root, env={**env, **changes},
+                                    text=True, capture_output=True, timeout=30)
+            self.assertEqual(result.returncode != 0, blocked, result.stderr + result.stdout)
+
+        step("Verify the workflow", blocked=True, GITHUB_WORKFLOW_SHA=self.base)
+        step("Verify the workflow", blocked=True, GITHUB_WORKFLOW_REF="other@refs/heads/main")
+        step("Verify the workflow")
+        self.assertEqual((root / "outputs").read_text(), f"sha={self.source_sha}\n")
+        step("Fetch exact head", blocked=True, EXPECTED_HEAD_SHA=self.base)
+        step("Fetch exact head", blocked=True, EXPECTED_BASE_SHA=head)
+        step("Fetch exact head")
+        self.assertFalse((root / "candidate" / DOC).exists())
+        step("Validate repository-bound")
+        step("Bind trusted workflow")
+        signed_input = json.loads((root / "artifacts/speculoos/attestation.json").read_bytes())
+        binding = signed_input["binding"]
+        self.assertEqual((binding["head_sha"], binding["base_sha"], binding["source_sha"]),
+                         (head, self.base, self.source_sha))
+        step("Recheck default-branch")
+        self.trusted_git("symbolic-ref", "HEAD", "refs/heads/dev")
+        step("Recheck default-branch", blocked=True)
+        step("Verify the workflow", blocked=True, GITHUB_WORKFLOW_SHA=self.base)
 
     def test_trusted_main_can_validate_candidate_without_shadow_workflow_files(self):
-        trusted = Path(self.temp.name) / "trusted"
-        subprocess.run(["git", "clone", "-q", "--no-hardlinks", str(self.repo), str(trusted)], check=True)
         packet = {name: (self.repo / name).read_text() for name in
                   (DOC, TASK_PATH, BODY_PATH, MESSAGE_PATH)}
         self.git("checkout", "-q", "dev")
@@ -366,8 +446,8 @@ Feature PRs target `dev`. Release/promotion PRs target `main`.
         for name, content in packet.items():
             self.write(name, content)
         self.commit()
-        self.assertEqual(self.report(trusted_repo=str(trusted))["status"], "ok")
-        self.assert_blocked("missing or unsafe file", trusted_repo=None)
+        self.assertEqual(self.report()["status"], "ok")
+        self.assert_blocked("requires a trusted checkout", trusted_repo=None)
 
 
 if __name__ == "__main__":

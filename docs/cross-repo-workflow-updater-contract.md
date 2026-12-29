@@ -134,21 +134,17 @@ For each consumer in the manifest:
 
 ### Phase 4. Resolve target branch
 
-For each impacted consumer repo:
-1. if `baseBranch` exists on the consumer entry, use it
-2. otherwise resolve the repo's default branch from repo metadata or remote HEAD
-3. if default branch cannot be resolved, mark consumer as `branch_resolution_failed`
-
-Contract:
-- resolved branch name must be recorded in the run summary
-- the updater must never guess silently beyond the available metadata
+The registry must explicitly set `baseBranch` to `dev` for every consumer.
+Missing or different base branches fail manifest validation before cloning.
+The current registry controls distribution even when the selected source
+revision predates a registration change.
 
 ### Phase 5. Prepare consumer workspace
 
 For each impacted consumer repo:
 1. checkout the consumer repo
 2. checkout the resolved target branch
-3. create or reset a dedicated updater branch
+3. create a new dedicated updater branch only when committing changes
 4. ensure the workspace is clean before writing files
 
 Recommended branch naming:
@@ -157,6 +153,12 @@ Recommended branch naming:
 If repository checkout or branch creation fails:
 - mark consumer as `checkout_failed`
 - continue to other consumers when possible
+
+The hosted job supplies `--clone-consumers`. Only impacted, selected repositories
+are cloned. Existing directories are never replaced. In a local checkout,
+`--execute` fetches and checks out the consumer base before comparing files.
+It permits a local commit only. PRs and managed comments require `--create-pr`.
+A dry run with cloning still reads remote data.
 
 ### Phase 6. Render candidate file updates
 
@@ -181,7 +183,7 @@ V1 rendering rule:
 
 For each binding with a current-file/content mismatch:
 1. compare the consumer target file against the current canonical starter template
-2. if it does not match, compare it against historical revisions of that same registered starter template in the shared repo
+2. compare exact bytes, including line endings and trailing whitespace, against the same path in the ancestry of `sourceCommitSha`
 3. if the consumer file matches a historical shared revision, classify it as a safe managed `candidate_update`
 4. otherwise, if divergence policy is `exact`, classify it as `diverged`
 5. do not stage an overwrite for diverged bindings
@@ -267,7 +269,7 @@ When a PR is opened, the updater must:
 4. open one PR against the resolved target branch
 
 V1 implementation path:
-- local consumer clone required
+- supply local clones or set `--clone-consumers` to clone selected repositories into fresh directories
 - `git` is used for fetch, branch preparation, staging, commit, and push
 - PR discovery/creation uses an automatic provider chain in this order:
   1. GitHub CLI (`gh`)
@@ -390,8 +392,8 @@ Recommended top-level summary shape:
       "status": "pr_opened",
       "bindings": [
         {
-          "starterTemplate": "templates/starter-workflows/coderabbit-pr-comment-trigger.yml",
-          "targetPath": ".github/workflows/coderabbit-pr-comment-trigger.yml",
+          "starterTemplate": "templates/starter-workflows/sync-starter-workflow-template-refs-trigger.yml",
+          "targetPath": ".github/workflows/sync-starter-workflow-template-refs-trigger.yml",
           "status": "staged_for_pr"
         }
       ],
@@ -484,9 +486,32 @@ A clean V1 implementation can be split into these components:
 The updater is considered correct enough for V1 when it can:
 - detect starter-template changes
 - identify impacted consumer bindings from the manifest
-- resolve each consumer target branch, including default branch when omitted
+- resolve each consumer target branch, requiring an explicit `dev` base
 - stage exact-managed workflow updates safely
 - refuse unsafe overwrites on divergence
 - validate the staged result
 - open one bounded PR per impacted consumer repo
 - emit a clear summary of what happened
+
+
+## Isolated consumer check
+
+Run both commands from the Toolkit root with Git and Python 3.11 or later.
+
+```sh
+python3 -I scripts/github/tests/test_cross_repo_workflow_updater.py -v
+python3 -I scripts/github/tests/test_consumer_workflow_policy.py -v
+```
+
+The read-only PR automation workflow runs these same commands on the checked
+out revision. The fixture at
+`scripts/github/tests/fixtures/cross_repo_workflow_updater/consumer.json`
+names a synthetic repository and the expected preview. Git transport is
+restricted to local files. A canonical previous version must yield
+`would_open_pr` with one `candidate_update`. Local application must change only
+the managed file, produce `committed_no_pr`, preserve the origin and yield
+`no_change` on the next preview. A divergent file needs human review.
+A deleted template fails rendering. No registered consumers means zero results.
+
+The checks exercise the updater and the checkout policy. They cannot establish
+hosted credential availability or a downstream application's compatibility.

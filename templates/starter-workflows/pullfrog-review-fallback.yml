@@ -213,12 +213,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          install -m 0555 \
-            trusted-controller/scripts/github/pullfrog_review_fallback.py \
-            "$RUNNER_TEMP/pullfrog_review_fallback.py"
-          install -m 0444 \
-            trusted-controller/scripts/github/pullfrog_review_contract.py \
-            "$RUNNER_TEMP/pullfrog_review_contract.py"
+          trusted="trusted-controller/scripts/github"
+          sealed="$RUNNER_TEMP/pullfrog-fallback-preflight"
+          mkdir -m 0700 "$sealed"
+          # The review contract loads the policy module and its sibling JSON.
+          for file in pullfrog_review_fallback.py pullfrog_review_contract.py \
+              pullfrog_trusted_author_policy.py pullfrog_trusted_author_policy.json; do
+            test -f "$trusted/$file"
+            test ! -L "$trusted/$file"
+            install -m 0444 "$trusted/$file" "$sealed/$file"
+          done
           rm -rf trusted-controller
 
       - name: Checkout exact untrusted pull-request head
@@ -242,7 +246,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git -C source rev-parse HEAD)" = "${{ needs.evaluate.outputs.head_sha }}"
-          python "$RUNNER_TEMP/pullfrog_review_fallback.py" verify-identity \
+          python -I -B -S "$RUNNER_TEMP/pullfrog-fallback-preflight/pullfrog_review_fallback.py" verify-identity \
             --repository "$GITHUB_REPOSITORY" \
             --pr-number "${{ needs.evaluate.outputs.pr_number }}" \
             --expected-head-sha "${{ needs.evaluate.outputs.head_sha }}" \
@@ -274,8 +278,12 @@ jobs:
             any GitHub mutation, publication, review, progress, approval, merge,
             dispatch, release, deployment, settings, thread-resolution, branch,
             commit, or push tool. Inspect the complete diff and return only the
-            required structured review draft. A separate trusted publisher will
-            revalidate the exact identity and publish the draft.
+            required structured review draft. Anchor each finding to a visible
+            diff line. Use LEFT and the original line number for deletions,
+            including entirely removed files. Use RIGHT and the new line
+            number for additions or context. Use the file path shown in the PR
+            diff. A separate trusted publisher will revalidate the exact
+            identity and publish the draft.
           timeout: 20m
           cwd: source
           model: openai/gpt-astra
@@ -284,7 +292,7 @@ jobs:
           shell: restricted
           progress_comments: disabled
           output_schema: >-
-            {"type":"object","additionalProperties":false,"required":["schema","status","repository","pr_number","base_sha","head_sha","model","effort","verdict","finding_count","summary","findings"],"properties":{"schema":{"const":"pullfrog-review-draft.v1"},"status":{"const":"review_ready"},"repository":{"const":"${{ needs.evaluate.outputs.repository }}"},"pr_number":{"const":${{ needs.evaluate.outputs.pr_number }}},"base_sha":{"const":"${{ needs.evaluate.outputs.base_sha }}"},"head_sha":{"const":"${{ needs.evaluate.outputs.head_sha }}"},"model":{"const":"openai/gpt-astra"},"effort":{"const":"xhigh"},"verdict":{"enum":["clean","findings"]},"finding_count":{"type":"integer","minimum":0,"maximum":50},"summary":{"type":"string","minLength":1,"maxLength":12000},"findings":{"type":"array","maxItems":50,"items":{"type":"object","additionalProperties":false,"required":["severity","path","line","body"],"properties":{"severity":{"enum":["blocker","high","medium","low"]},"path":{"type":"string","minLength":1,"maxLength":1024},"line":{"type":"integer","minimum":1},"body":{"type":"string","minLength":1,"maxLength":4000}}}}}}
+            {"type":"object","additionalProperties":false,"required":["schema","status","repository","pr_number","base_sha","head_sha","model","effort","verdict","finding_count","summary","findings"],"properties":{"schema":{"const":"pullfrog-review-draft.v2"},"status":{"const":"review_ready"},"repository":{"const":"${{ needs.evaluate.outputs.repository }}"},"pr_number":{"const":${{ needs.evaluate.outputs.pr_number }}},"base_sha":{"const":"${{ needs.evaluate.outputs.base_sha }}"},"head_sha":{"const":"${{ needs.evaluate.outputs.head_sha }}"},"model":{"const":"openai/gpt-astra"},"effort":{"const":"xhigh"},"verdict":{"enum":["clean","findings"]},"finding_count":{"type":"integer","minimum":0,"maximum":50},"summary":{"type":"string","minLength":1,"maxLength":12000},"findings":{"type":"array","maxItems":50,"items":{"type":"object","additionalProperties":false,"required":["severity","path","line","side","body"],"properties":{"severity":{"enum":["blocker","high","medium","low"]},"path":{"type":"string","minLength":1,"maxLength":1024},"line":{"type":"integer","minimum":1},"side":{"enum":["LEFT","RIGHT"]},"body":{"type":"string","minLength":1,"maxLength":4000}}}}}}
 
       - name: Capture bounded untrusted review draft
         if: always()

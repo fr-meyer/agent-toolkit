@@ -83,6 +83,12 @@ before every provider, reconciliation, publication, dispatch, push, and merge
 authority transition. Any author, identity-digest, or policy-digest drift stops
 the transition.
 
+For standalone execution, trusted ingress builds the immutable request with
+`build_bundle(..., for_execution=True)`. Runtime operations and the final
+dispatch check the current author and policy against that request's
+`pr_authority_digest`. Diagnostic bundles and older requests without this
+binding can only be observed.
+
 This policy source does not itself authorize a hosted run, publication, settings
 change, credential provisioning, approval, merge, release, deployment, or branch
 deletion.

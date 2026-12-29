@@ -1,0 +1,99 @@
+schema_version: 0.1
+project: agent-toolkit
+workflow: speculoos-v1
+canonical_task: pr-080-agent-toolkit-review-gate
+repository:
+  upstream: fr-meyer/agent-toolkit
+  base_branch: dev
+  default_branch: main
+status:
+  phase: implementation
+  blocker_summary:
+    - The signed Speculoos shadow workflow does not replace the manifest-based publication check.
+    - Review publication, hosted worker custody, cost limits and independent reconciliation require separate evidence.
+    - Stable promotion and production deployment each require owner authority and verification of the reviewed revision.
+publication_policy:
+  repository_visibility: shared-repository
+  intended_public_visibility: public
+  license: MIT
+release_policy:
+  branch_model: feature-branch-to-dev
+  stable_branch: main
+  integration_branch: dev
+  release_gate: separate-explicit-approval
+review_policy:
+  self_managed:
+    policy: disabled
+    evidence_source: historical-only; never satisfies required_pr_review
+  legacy_pullfrog:
+    policy: disabled
+    evidence_source: historical-only
+  pullfrog_review:
+    policy: primary
+    evidence_source: exact-head Pullfrog review plus app-bound pullfrog and pullfrog-approval checks
+    controls:
+      provider_push: disabled
+      candidate_validation: fresh_read_only_job
+      trusted_publisher: implemented_local_not_activated
+      shell: restricted
+      approval: disabled
+      remediation: native_fix_review_local_candidate_only
+      review_model_fallback: separate_activation_required
+      ci_autofix: disabled
+      auto_merge: disabled
+  speculoos_evidence:
+    policy: required
+    evidence_source: independent exact-head hosted policy check
+  legacy_coderabbit:
+    policy: disabled
+    evidence_source: historical-only
+  mergeguez_review:
+    policy: disabled
+    evidence_source: historical-only; Mergeguez is not a reviewer in the target architecture
+  required_pr_review:
+    policy: required
+    primary:
+      - pullfrog_review
+    fallback_summary: Only the activation-gated Pullfrog Astra run may replace the exact recorded Sol cybersecurity-policy refusal; self-managed, Mergeguez, and CodeRabbit review remain ineligible.
+actor_policy:
+  commit_actor: human_approved_agent_assisted
+  push_actor: franck_user_pr_author
+  pr_actor: franck_user_pr_author
+  review_actor: pullfrog_review
+  default_merge_actor: user_api
+  feature_to_dev_merge_actor: mergeguez_dev_merge
+  non_stable_auto_merge_actor: github_actions_non_stable_auto_merge
+  stable_auto_merge: forbidden
+  native_review_requires_distinct_author: true
+  exact_pr_base_head_sha_required: true
+surfaces:
+  manifest:
+    enabled: true
+    authority: canonical
+  github_pull_request:
+    enabled: true
+    status: merged-historical
+    number: 95
+    base_branch: dev
+    default_branch: main
+    head_branch: feat/pullfrog-write-capable-loop
+    head_sha: ca41d2890df2c53433c19efa3d3f7f249640ef7e
+    head_sha_source: Second parent of the recorded PR 95 merge into dev.
+    merge_commit: a180fab0604a21187fc680bac63a19be50c53b37
+gates:
+  before_publish:
+    - human-approval
+    - tests-pass
+    - private-data-check-pass
+    - review-policy-recorded
+    - review-request-dry-run-pass
+    - write-capable-publication-explicit-approval
+  after_publish:
+    - exact-head-pullfrog-review-requested
+    - exact-head-pullfrog-ci-speculoos-evidence
+    - hosted-write-pilot-separate-approval
+    - hosted-review-fallback-pilot-separate-approval
+    - composite-review-gate-consumers-validated
+    - required-check-migration-separate-approval
+current_task: archive-release-validation-20261229
+current_task_metadata: .speculoos/tasks/archive-release-validation-20261229.yaml

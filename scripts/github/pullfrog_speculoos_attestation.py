@@ -35,7 +35,7 @@ MAX_RUN_AGE_SECONDS = 3600
 REQUIRED_CHECKS = frozenset({
     "exact_git_identity", "task_identity", "per_pr_packet_changed", "changed_files_match",
     "release_policy_wording", "task_reference", "documentation_impact",
-    "workflow_materialization", "actor_policy", "diff_check", "private_data_scan",
+    "exact_trusted_identity", "workflow_materialization", "actor_policy", "diff_check", "private_data_scan",
 })
 
 
@@ -78,7 +78,7 @@ def _valid_identity(binding: dict[str, Any]) -> bool:
                 for key in ("head_sha", "base_sha", "source_sha"))
         and binding.get("base_ref") == "dev"
         and isinstance(binding.get("head_ref"), str)
-        and binding["head_ref"].startswith(("feat/", "fix/", "docs/", "test/", "chore/"))
+        and binding["head_ref"].startswith("test/speculoos-shadow-")
         and isinstance(binding.get("task"), str)
         and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", binding["task"]) is not None
         and isinstance(binding.get("report_sha256"), str)
@@ -95,9 +95,13 @@ def produce(report_raw: bytes, *, repository_id: int, pr_number: int, head_ref: 
             or report.get("task_source") != "per-pr"
             or not isinstance(report.get("checks"), list)
             or len(report["checks"]) != len(REQUIRED_CHECKS)
-            or {row.get("name") for row in report["checks"] if isinstance(row, dict)} != REQUIRED_CHECKS
-            or any(not isinstance(row, dict) or row.get("status") != "passed" for row in report["checks"])):
+            or any(not isinstance(row, dict) or not isinstance(row.get("name"), str)
+                   or row.get("status") != "passed" for row in report["checks"])
+            or {row["name"] for row in report["checks"]} != REQUIRED_CHECKS):
         raise EvidenceError("speculoos_contract_not_clean")
+    trusted = next(row for row in report["checks"] if row["name"] == "exact_trusted_identity")
+    if trusted.get("detail") != f"trusted_head={source_sha}":
+        raise EvidenceError("contract_trusted_source_mismatch")
     binding = {
         "repository": REPO, "repository_id": repository_id, "pr_number": pr_number,
         "head_ref": head_ref, "head_sha": head_sha,

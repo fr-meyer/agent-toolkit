@@ -48,6 +48,7 @@ PULLFROG_ACTION_VERSION = "0.1.102"
 WORKFLOW_PATH = ".github/workflows/pullfrog-cloud-remediation-loop.yml"
 MAX_ATTEMPTS = 3
 MAX_ARTIFACTS = 60
+MAX_INVENTORY_ATTEMPTS = 3
 MAX_ARTIFACT_BYTES = 2 * 1024 * 1024
 MAX_PATCH_BYTES = 4 * 1024 * 1024
 HISTORY_RETENTION_DAYS = 90
@@ -635,16 +636,10 @@ def build_ledger(
     }
 
 
-def load_hosted_ledger(
-    *,
-    api_url: str,
-    token: str,
-    repository_slug: str,
-    pr_number: int,
-    workflow_path: str = WORKFLOW_PATH,
-) -> dict[str, Any]:
-    client = GitHubArtifactClient(api_url, token, repository_slug)
-    prefix = f"/repos/{client.repository_slug}"
+def _artifact_inventory_pass(
+    client: GitHubArtifactClient, prefix: str
+) -> tuple[list[dict[str, Any]], str]:
+    """Read the whole repository inventory, including unrelated PR history."""
     artifacts: list[dict[str, Any]] = []
     total_count: int | None = None
     for page in range(1, coordinator.MAX_PAGES + 1):
@@ -666,6 +661,48 @@ def load_hosted_ledger(
             raise RemediationError("artifact_inventory_incomplete")
     if total_count is None or len(artifacts) != total_count:
         raise RemediationError("artifact_inventory_incomplete")
+    artifact_ids = [_integer(item.get("id")) for item in artifacts]
+    if any(item is None or item <= 0 for item in artifact_ids):
+        raise RemediationError("invalid_artifact_inventory")
+    if len(set(artifact_ids)) != len(artifact_ids):
+        raise RemediationError("artifact_inventory_changed")
+    # Sort by ID so harmless page ordering does not change the snapshot. Full
+    # metadata is compared so a same-count replacement or expiry cannot hide.
+    return artifacts, _digest(sorted(artifacts, key=lambda item: item["id"]))
+
+
+def _consistent_artifact_inventory(
+    client: GitHubArtifactClient, prefix: str
+) -> list[dict[str, Any]]:
+    """Retry transient pagination races, but fail closed on sustained churn."""
+    for attempt in range(MAX_INVENTORY_ATTEMPTS):
+        try:
+            _, first_digest = _artifact_inventory_pass(client, prefix)
+            second, second_digest = _artifact_inventory_pass(client, prefix)
+        except RemediationError as exc:
+            if exc.code not in {"artifact_inventory_changed", "artifact_inventory_incomplete"}:
+                raise
+            if attempt == MAX_INVENTORY_ATTEMPTS - 1:
+                raise
+            continue
+        if first_digest == second_digest:
+            return second
+        if attempt == MAX_INVENTORY_ATTEMPTS - 1:
+            raise RemediationError("artifact_inventory_changed")
+    raise RemediationError("artifact_inventory_changed")
+
+
+def load_hosted_ledger(
+    *,
+    api_url: str,
+    token: str,
+    repository_slug: str,
+    pr_number: int,
+    workflow_path: str = WORKFLOW_PATH,
+) -> dict[str, Any]:
+    client = GitHubArtifactClient(api_url, token, repository_slug)
+    prefix = f"/repos/{client.repository_slug}"
+    artifacts = _consistent_artifact_inventory(client, prefix)
     relevant: list[tuple[str, dict[str, Any], int, int]] = []
     for artifact in artifacts:
         name = _text(artifact.get("name"))
@@ -1854,6 +1891,52 @@ def main() -> int:
     with Path(args.summary).open("a", encoding="utf-8") as handle:
         handle.write("\n".join(lines) + "\n")
     return 0
+
+
+def seal_standalone_patch(*, workspace: Path, raw_patch: bytes, source_head_sha: str) -> tuple[dict[str, Any], bytes]:
+    """Rebuild in disposable credential-free checkout; discard checkout on error.
+
+    Reuses legacy canonicalization without fabricating review/Speculoos claims.
+    Caller authenticates provenance, guards destination and runs trusted tests.
+    """
+    if not SHA_RE.fullmatch(source_head_sha):
+        raise RemediationError("invalid_source_head")
+    if not isinstance(raw_patch, bytes) or not 0 < len(raw_patch) <= MAX_PATCH_BYTES:
+        raise RemediationError("invalid_patch_size")
+    if _git_text(workspace, "rev-parse", "HEAD") != source_head_sha:
+        raise RemediationError("candidate_source_mismatch")
+    if _run_git(workspace, "status", "--porcelain=v1").stdout:
+        raise RemediationError("dirty_candidate_workspace")
+    patch_path = workspace / ".git" / "pullfrog-standalone.patch"
+    patch_path.write_bytes(raw_patch)
+    try:
+        _run_git(workspace, "apply", "--check", "--binary", str(patch_path.resolve()))
+        _run_git(workspace, "apply", "--index", "--binary", str(patch_path.resolve()))
+    finally:
+        patch_path.unlink(missing_ok=True)
+    raw_paths = _run_git(workspace, "diff", "--cached", "--name-only", "--no-renames", "-z", source_head_sha, "--").stdout
+    try:
+        paths = sorted({p.decode("utf-8") for p in raw_paths.split(bytes([0])) if p})
+    except UnicodeDecodeError as exc:
+        raise RemediationError("invalid_candidate_path") from exc
+    if not paths or len(paths) > destination_guard.MAX_CHANGED_PATHS:
+        raise RemediationError("invalid_changed_paths")
+    for path in paths:
+        if (not destination_guard._valid_path(path)
+            or path in destination_guard.FORBIDDEN_EXACT_PATHS
+            or path.startswith(destination_guard.FORBIDDEN_PATH_PREFIXES)
+            or path.startswith("scripts/github/pullfrog_standalone_")):
+            raise RemediationError("candidate_destination_blocked")
+        stage = _run_git(workspace, "ls-files", "--stage", "-z", "--", path).stdout
+        if stage.startswith((b"160000 ", b"120000 ")):
+            raise RemediationError("candidate_special_file_forbidden")
+    patch = _run_git(workspace, "diff", "--cached", "--binary", "--full-index", "--no-renames", source_head_sha, "--").stdout
+    if not 0 < len(patch) <= MAX_PATCH_BYTES:
+        raise RemediationError("invalid_patch_size")
+    return {"schema": "pullfrog-standalone-patch-seal.v1",
+            "source_head_sha": source_head_sha, "patch_digest": _bytes_digest(patch),
+            "patch_bytes": len(patch), "changed_paths": paths,
+            "changed_paths_digest": _digest(paths)}, patch
 
 
 if __name__ == "__main__":

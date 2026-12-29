@@ -56,6 +56,7 @@ class PullfrogCloudRemediationWorkflowPolicyTests(unittest.TestCase):
 
     def test_dogfood_evidence_runs_for_every_non_stable_base(self):
         trigger = DOGFOOD_TRIGGER.read_text(encoding="utf-8")
+        self.assertIn("  workflow_dispatch:\n", trigger)
         self.assertIn(
             "    branches:\n"
             "      - '**'\n"
@@ -81,7 +82,7 @@ class PullfrogCloudRemediationWorkflowPolicyTests(unittest.TestCase):
         self.assertIn("  cancel-in-progress: false", self.template)
         self.assertIn("timeout-minutes: 25", self.template)
 
-    def test_provider_publish_and_auto_merge_permissions_are_separated(self):
+    def test_provider_and_publisher_permissions_are_separated(self):
         self.assertEqual(top_level_section(self.template, "permissions"), "  contents: read\n")
         self.assertEqual(self.template.count("      id-token: write\n"), 3)
         remediate = self.template.split("  remediate:\n", 1)[1].split("  validate:\n", 1)[0]
@@ -95,8 +96,7 @@ class PullfrogCloudRemediationWorkflowPolicyTests(unittest.TestCase):
         )[0]
         validate_rereview = self.template.split("  validate_rereview:\n", 1)[1].split("  reconcile_threads:\n", 1)[0]
         reconcile = self.template.split("  reconcile_threads:\n", 1)[1].split("  rereview_gate:\n", 1)[0]
-        rereview_gate = self.template.split("  rereview_gate:\n", 1)[1].split("  auto_merge_eligible:\n", 1)[0]
-        auto_merge = self.template.split("  auto_merge_eligible:\n", 1)[1]
+        rereview_gate = self.template.split("  rereview_gate:\n", 1)[1]
         self.assertIn("      id-token: write\n", remediate)
         self.assertIn("      contents: read\n", remediate)
         self.assertNotIn("contents: write", remediate)
@@ -143,11 +143,7 @@ class PullfrogCloudRemediationWorkflowPolicyTests(unittest.TestCase):
         self.assertIn(
             "token: ${{ secrets.PULLFROG_REMEDIATION_PUBLISH_TOKEN }}", publish
         )
-        self.assertIn("      contents: write\n", auto_merge)
-        self.assertIn("      pull-requests: write\n", auto_merge)
-        self.assertIn("      actions: write\n", auto_merge)
-        self.assertNotIn("id-token: write", auto_merge)
-        self.assertNotIn("PULLFROG_REMEDIATION_PUBLISH_TOKEN", auto_merge)
+        self.assertNotIn("contents: write", self.template)
         self.assertNotIn("PULLFROG_REMEDIATION_PUBLISH_TOKEN", remediate)
         self.assertNotIn("PULLFROG_REMEDIATION_PUBLISH_TOKEN", validate)
 
@@ -217,9 +213,7 @@ class PullfrogCloudRemediationWorkflowPolicyTests(unittest.TestCase):
         reconcile = self.template.split("  reconcile_threads:\n", 1)[1].split(
             "  rereview_gate:\n", 1
         )[0]
-        gate = self.template.split("  rereview_gate:\n", 1)[1].split(
-            "  auto_merge_eligible:\n", 1
-        )[0]
+        gate = self.template.split("  rereview_gate:\n", 1)[1]
         self.assertIn("result_head_sha: ${{ steps.terminal.outputs.result_head_sha }}", publish)
         self.assertIn("github.run_attempt == 1", rereview)
         self.assertIn("needs.publish.outputs.result_head_sha", rereview)
@@ -235,7 +229,15 @@ class PullfrogCloudRemediationWorkflowPolicyTests(unittest.TestCase):
         self.assertIn("          effort: xhigh\n", rereview)
         self.assertIn("          push: disabled\n", rereview)
         self.assertIn("          shell: restricted\n", rereview)
-        self.assertIn("pullfrog-review-draft.v1", rereview)
+        schema_line = next(line.strip() for line in rereview.splitlines()
+                           if '"pullfrog-review-draft.v2"' in line)
+        schema = json.loads(re.sub(r"\$\{\{[^}]+\}\}", "1", schema_line))
+        item = schema["properties"]["findings"]["items"]
+        self.assertEqual(set(item["required"]), {"severity", "path", "line", "side", "body"})
+        self.assertEqual(item["properties"]["side"], {"enum": ["LEFT", "RIGHT"]})
+        self.assertFalse(item["additionalProperties"])
+        self.assertIn("Use LEFT", rereview)
+        self.assertIn("Use RIGHT", rereview)
         self.assertIn("pullfrog-exact-head-rereview-result.v1", publish_rereview)
         self.assertIn(
             "pullfrog-exact-head-rereview-provider-${{ github.run_id }}", rereview
@@ -365,7 +367,7 @@ class PullfrogCloudRemediationWorkflowPolicyTests(unittest.TestCase):
     def test_failure_paths_always_emit_terminal_evidence_before_failing_closed(self):
         remediate = self.template.split("  remediate:\n", 1)[1].split("  validate:\n", 1)[0]
         validate = self.template.split("  validate:\n", 1)[1].split("  publish:\n", 1)[0]
-        publish = self.template.split("  publish:\n", 1)[1].split("  auto_merge_eligible:\n", 1)[0]
+        publish = self.template.split("  publish:\n", 1)[1].split("  rereview:\n", 1)[0]
         self.assertIn("        if: always()\n", remediate)
         self.assertIn("Persist untrusted provider bundle", remediate)
         self.assertIn("        continue-on-error: true\n", validate)
@@ -403,7 +405,7 @@ class PullfrogCloudRemediationWorkflowPolicyTests(unittest.TestCase):
         )
 
     def test_publisher_push_uses_separate_event_emitting_credential(self):
-        publish = self.template.split("  publish:\n", 1)[1].split("  auto_merge_eligible:\n", 1)[0]
+        publish = self.template.split("  publish:\n", 1)[1].split("  rereview:\n", 1)[0]
         checkout = publish.split(
             "      - name: Checkout exact source with publication credential\n", 1
         )[1].split("\n      - name:", 1)[0]
@@ -416,7 +418,7 @@ class PullfrogCloudRemediationWorkflowPolicyTests(unittest.TestCase):
         self.assertIn("Pullfrog, CI, and Speculoos", checkout)
         self.assertNotIn("github.token", checkout)
 
-    def test_custom_auto_merge_is_exact_head_and_main_master_remain_blocked(self):
+    def test_legacy_merge_job_absent_and_stable_refs_remain_blocked(self):
         for forbidden in [
             "gh pr merge",
             "enablePullRequestAutoMerge",
@@ -427,19 +429,9 @@ class PullfrogCloudRemediationWorkflowPolicyTests(unittest.TestCase):
             "repository_dispatches",
         ]:
             self.assertNotIn(forbidden, self.template)
-        auto_merge = self.template.split("  auto_merge_eligible:\n", 1)[1]
-        self.assertIn(
-            "name: Auto-merge clean exact-head PR to eligible non-stable base",
-            auto_merge,
-        )
-        self.assertIn("needs.evaluate.outputs.reason == 'clean'", auto_merge)
-        self.assertIn("scripts/github/pullfrog_dev_auto_merge.py", auto_merge)
-        self.assertIn("      checks: read\n", auto_merge)
-        self.assertIn(
-            '--expected-head-sha "${{ needs.evaluate.outputs.source_head_sha }}"',
-            auto_merge,
-        )
-        self.assertIn("GITHUB_TOKEN: ${{ github.token }}", auto_merge)
+        self.assertNotIn("auto_merge_eligible:", self.template)
+        self.assertNotIn("pullfrog_dev_auto_merge.py", self.template)
+        self.assertNotIn("pullfrog_atomic_merge.py", self.template)
         script = (REPO_ROOT / "scripts/github/pullfrog_dev_auto_merge.py").read_text(
             encoding="utf-8"
         )
@@ -450,13 +442,21 @@ class PullfrogCloudRemediationWorkflowPolicyTests(unittest.TestCase):
         self.assertIn('observed["base_ref"] in FORBIDDEN_BASE_REFS', script)
         self.assertIn('identity["base_ref"] != DEV_AUTOMATION_REF', script)
         self.assertIn("def push_exact_merge", script)
-        self.assertIn('"exact-old-oid-normal-fast-forward-push"', script)
-        self.assertIn("def _receive_pack_body", script)
-        self.assertIn('"merge-tree"', script)
-        self.assertIn('AutoMergeError("base_compare_and_swap_failed")', script)
-        self.assertNotIn('"--force"', script)
-        self.assertNotIn('"--force-with-lease"', script)
-        self.assertNotIn("/pulls/{identity['pr_number']}/merge", script)
+        self.assertIn('raise AutoMergeError("legacy_merge_transport_disabled")', script)
+        self.assertIn('raise AutoMergeError("legacy_merge_controller_disabled")', script)
+        atomic = (REPO_ROOT / "scripts/github/pullfrog_atomic_merge.py").read_text(encoding="utf-8")
+        self.assertIn('REVIEW_BASE_REFS=frozenset({"dev"})', atomic)
+        self.assertIn('base != "dev"', atomic)
+        self.assertIn('"merge-tree"', atomic)
+        self.assertIn('"commit-tree"', atomic)
+        self.assertIn('"atomic"', atomic)
+        self.assertIn('"report-status"', atomic)
+        self.assertIn("final_admission", atomic)
+        self.assertIn("custody_barrier", atomic)
+        self.assertIn('"merge_operation_ambiguous_no_replay"', atomic)
+        self.assertNotIn('"--force"', atomic)
+        self.assertNotIn('"--force-with-lease"', atomic)
+        self.assertNotIn("/pulls/{identity['pr_number']}/merge", atomic)
         self.assertIn("cross-repo-workflow-updater-manual-trigger.yml", script)
         self.assertIn("sync-starter-workflow-template-refs-trigger.yml", script)
         remediation = (REPO_ROOT / "scripts/github/pullfrog_cloud_remediation.py").read_text(encoding="utf-8")

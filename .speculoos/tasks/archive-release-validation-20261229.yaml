@@ -1,0 +1,41 @@
+id: archive-release-validation-20261229
+title: Keep archive manifests portable and validate reused no-caption captures
+status: preparing_publication
+owner: fr-meyer
+branch: fix/archive-release-validation-20261229
+base_branch: dev
+base_sha: 556a8b23e04794f3bd6f586b9a58f89d1d32327a
+github:
+  issue: null
+  pull_request: null
+  url: null
+scope:
+  - .speculoos/manifest.yaml
+  - .speculoos/tasks/archive-release-validation-20261229.yaml
+  - skills/youtube-transcript-archive/SKILL.md
+  - skills/youtube-transcript-archive/scripts/archive_youtube_batch.py
+  - skills/youtube-transcript-archive/scripts/archive_youtube_transcript.py
+  - skills/youtube-transcript-archive/tests/test_archive_youtube_transcript.py
+  - skills/youtube-transcript-archive/tests/test_portable_manifest_paths.py
+  - specs/archive-release-validation-20261229/commit-message.txt
+  - specs/archive-release-validation-20261229/pr-body.md
+non_goals:
+  - changing stored metadata formats or weakening path validation
+  - accessing live media or changing credentials
+acceptance:
+  - serialize video-relative paths portably on Windows and POSIX
+  - validate repeat batches containing no-caption captures without requesting summaries
+  - reject inconsistent captures
+delivery_policy:
+  mode: stop_after_review
+  reason: The owner authorized an independently verified release correction before stable promotion.
+publication_boundary:
+  statement: Changes target dev and reach main only through the separate stable PR.
+documentation_impact:
+  status: documented
+  rationale: The archive skill describes portable paths and the difference between capture status and reuse.
+validation:
+  - python3 -m unittest discover -s skills/youtube-transcript-archive/tests
+  - git diff --check origin/dev...HEAD
+private_data_scan: required
+publish_authority: Owner authorized release preparation and promotion through review.

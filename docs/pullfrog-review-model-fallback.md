@@ -1,6 +1,6 @@
 # Pullfrog review-model fallback audit and rollout
 
-## Scope and current incident
+## Scope and original incident
 
 This design handles one narrow failure mode in the Pullfrog review path: the
 primary `openai/gpt-sol` review fails with the exact OpenAI cybersecurity-policy
@@ -32,8 +32,7 @@ workflow-policy test is now executed directly with `python3 -I`, so an adjacent
 candidate-controlled standard-library namesake such as `json.py` is not added to
 the import path. A regression test proves the namesake is not imported, and the
 destination-guard suite explicitly asserts that every fallback authority file is
-protected. The hosted inline finding remains unresolved until this change is
-published and Pullfrog re-reviews the resulting exact head.
+protected. Only a fresh review on the corrected head can resolve the original finding.
 
 ## Model and action audit
 
@@ -159,7 +158,10 @@ Its jobs separate authority:
    receives only the job-scoped read token as `GH_TOKEN`, forces the immutable
    checked-out CLI, runs Astra with `push: disabled`, `shell: restricted`, and a
    strict structured-output schema, and uploads only a bounded untrusted review
-   draft. It cannot publish a review or obtain content, issue, check,
+   draft. Before removing the trusted checkout, the workflow seals the
+   preflight program, review contract, trusted author module and its adjacent
+   policy JSON together. The isolated preflight reads that policy from the
+   trusted directory. The analysis job cannot publish a review or obtain content, issue, check,
    action-dispatch, approval, merge, or branch-write authority.
 4. **Publish review** has no model or provider process. It re-reads the live
    exact PR identity before minting one short-lived Pullfrog App installation
@@ -171,6 +173,11 @@ Its jobs separate authority:
    preflight after the token exists, rejects marker injection, duplicate
    findings, conflicting complete reviews, and identity drift,
    publishes at most one exact-head comment review, and revokes the token.
+   Both review producers use `pullfrog-review-draft.v2`. Every finding names
+   its diff side and line. A deletion uses `LEFT` with the original line number,
+   including on a removed file. Additions and context use `RIGHT` with the new
+   line number. The publisher rejects a missing or unknown side and forwards
+   the validated side to the review API.
 5. **Finalize** has check-write plus read access, no provider identity, and no
    review-publication or merge credential. It accepts only a structured result whose
    repository, PR, head, base, model, effort, review ID, verdict, and finding
@@ -268,8 +275,7 @@ or merge. Activation requires separate approval for each of these stages:
 8. rerun destination, approval, CI, Speculoos, public-safety, secret, workflow
    identity, and exact-base checks before any automated merge.
 
-PR #95 remains open and fail-closed until the unresolved inline finding and all
-required exact-head evidence are reconciled. A valid digest-matched fallback
+A valid digest-matched fallback
 finding may authorize only the same bounded remediation path as a native
 finding. It never directly authorizes publication, approval, or merge.
 

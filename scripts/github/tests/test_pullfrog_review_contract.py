@@ -169,6 +169,78 @@ class PullfrogReviewContractTests(unittest.TestCase):
         self.assertEqual(receipt["blockers"], [])
         self.assertEqual(receipt["review"]["finding_count"], 1)
         self.assertEqual(receipt["gate"]["conclusion"], "failure")
+        historical = receipt["review"]["findings"][0]
+        self.assertNotIn("side", historical)
+        self.assertEqual(
+            historical["id"],
+            "finding-" + MODULE._digest({
+                "path": "scripts/example.py", "line": 12,
+                "body_digest": MODULE._digest("fix the exact-head comparison."),
+            }),
+        )
+
+    def test_opposite_diff_sides_produce_distinct_finding_ids_and_gate_evidence(self):
+        fixture = snapshot()
+        fixture["reviews"] = [review(body=MARKER_BODY.replace("No new issues found", "One issue"))]
+        left = {
+            "id": 701, "pull_request_review_id": 601, "commit_id": HEAD_SHA,
+            "path": "scripts/example.py", "line": 12, "side": "LEFT",
+            "body": "Check the default.", "user": {"login": "pullfrog[bot]"},
+        }
+        right = {**left, "id": 702, "side": "RIGHT"}
+
+        def evaluate(*comments):
+            fixture["review_comments"] = list(comments)
+            return MODULE.evaluate_contract(fixture, MODULE.REVIEW_ONLY_EVIDENCE_PROFILE)
+
+        before, after = evaluate(left), evaluate(right)
+        self.assertNotEqual(before["review"]["output_digest"], after["review"]["output_digest"])
+        self.assertNotEqual(before["gate"]["external_id"], after["gate"]["external_id"])
+        paired = evaluate(left, right)
+        self.assertEqual(paired, evaluate(right, left))
+        self.assertEqual(paired["status"], "findings")
+        findings = paired["review"]["findings"]
+        self.assertEqual({item["side"] for item in findings}, {"LEFT", "RIGHT"})
+        self.assertEqual(len({item["id"] for item in findings}), 2)
+
+    def test_deleted_line_readback_uses_original_line_without_inventing_an_anchor(self):
+        fixture = snapshot()
+        fixture["reviews"] = [review(body=MARKER_BODY.replace("No new issues found", "One issue"))]
+        deleted = {
+            "id": 701, "pull_request_review_id": 601, "commit_id": HEAD_SHA,
+            "path": "deleted.py", "line": None, "original_line": 24,
+            "subject_type": "line", "side": "LEFT",
+            "body": "Check this change.", "user": {"login": "pullfrog[bot]"},
+        }
+
+        def evaluate(**fields):
+            fixture["review_comments"] = [{**deleted, **fields}]
+            return MODULE.evaluate_contract(fixture, MODULE.REVIEW_ONLY_EVIDENCE_PROFILE)
+
+        result = evaluate()
+        self.assertEqual(result["status"], "findings")
+        self.assertEqual(result["review"]["findings"][0]["line"], 24)
+        self.assertEqual(result, evaluate(line=24))
+        for fields in ({"original_line": None}, {"original_line": False}, {"line": 0},
+                       {"line": "24"}, {"line": False}, {"line": -1}):
+            with self.subTest(fields=fields):
+                blocked = evaluate(**fields)
+                self.assertIn("invalid_pullfrog_review_comment", blocked["blockers"])
+                self.assertEqual(blocked["gate"]["conclusion"], "failure")
+
+    def test_invalid_explicit_comment_side_blocks_the_review(self):
+        for side in (None, "", "left", "RIGHT ", ["LEFT"]):
+            with self.subTest(side=side):
+                fixture = snapshot()
+                fixture["review_comments"] = [{
+                    "id": 701, "pull_request_review_id": 601, "commit_id": HEAD_SHA,
+                    "path": "deleted.py", "line": 1, "side": side,
+                    "body": "Check this change.", "user": {"login": "pullfrog[bot]"},
+                }]
+                receipt = MODULE.evaluate_contract(fixture, MODULE.REVIEW_ONLY_EVIDENCE_PROFILE)
+                self.assertEqual(receipt["status"], "incomplete")
+                self.assertIn("invalid_pullfrog_review_comment", receipt["blockers"])
+                self.assertEqual(receipt["gate"]["conclusion"], "failure")
 
     def test_unresolved_pullfrog_thread_blocks_clean_verdict(self):
         fixture = snapshot()
