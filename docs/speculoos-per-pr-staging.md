@@ -1,6 +1,6 @@
 # Per-PR Speculoos evidence staging
 
-The current `speculoos` workflow deliberately follows
+The default `speculoos` workflow follows
 `.speculoos/manifest.yaml` `current_task` and validates that task's complete
 publication packet. A separate draft canary uses its own packet under
 `specs/<task>/` instead of changing the repository-wide current task. The
@@ -16,6 +16,28 @@ continues to require an explicit task matching the global pointer and checks
 the candidate checkout's existing `speculoos.yml` source-to-live mapping.
 Invalid UTF-8 input
 returns a blocked report.
+
+## Registered caption task
+
+The existing `speculoos` job accepts one separately reviewed registration on
+the exact `dev` revision introducing `.speculoos/registered-caption.json`.
+The first parent must match the registered parent and lack the registration.
+An advance of `dev` expires the registration. The global manifest stays on
+`registered-caption-pilot` throughout the caption PR.
+
+Only the same-repository branch `fix/caption-short-times-20261229` uses this
+route. The workflow loads its validator from the checked base commit. It
+requires an exact base ancestor, a new `specs/caption-short-times-20261229/`
+packet containing `task.yaml`, `pr-body.md` and `commit-message.txt`, and
+modifications to the archive parser and its existing test file. It rejects
+additional changes, links and mode changes. The task names the full base SHA
+and requires `stop_after_review`. A failed registration stops validation.
+
+All other branches retain manifest validation. The existing checks for
+private data, publication scope, actors, workflow materialization and
+release wording still run. The coordinator continues to inspect the full
+diff. The registration grants no execution, publication or merge authority.
+The restricted signing workflow is separate.
 
 ## Signed shadow run
 

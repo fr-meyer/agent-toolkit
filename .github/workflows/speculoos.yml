@@ -60,6 +60,7 @@ jobs:
       - name: Validate repository-bound Speculoos contract
         shell: bash
         env:
+          EXPECTED_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           EXPECTED_HEAD_REF: ${{ github.event.pull_request.head.ref }}
           EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           EXPECTED_BASE_REF: ${{ github.event.pull_request.base.ref }}
@@ -80,7 +81,15 @@ jobs:
           print(task_id)
           PY
           )"
-          python -I scripts/github/speculoos_pr_contract.py \
+          validator=(python -I scripts/github/speculoos_pr_contract.py)
+          if [[ "$EXPECTED_HEAD_REF" == "fix/caption-short-times-20261229" ]]; then
+            # Never select the pilot validator from the candidate tree.
+            trusted="$(mktemp "$RUNNER_TEMP/registered-caption.XXXXXXXX")"
+            git show "$EXPECTED_BASE_SHA:scripts/github/speculoos_pr_contract.py" > "$trusted"
+            validator=(python -I "$trusted")
+          fi
+          "${validator[@]}" \
+            --expected-head-repo "$EXPECTED_HEAD_REPO" \
             --repo . \
             --repo-slug "$GITHUB_REPOSITORY" \
             --task "$task_id" \
