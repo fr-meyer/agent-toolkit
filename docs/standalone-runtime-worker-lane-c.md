@@ -85,9 +85,15 @@ Docker engine with cgroup v2, a trusted Docker client, authenticated host
 custody of the socket, no untrusted co-tenants, and a pre-provisioned volume.
 It does not act as the hosted subscription worker or publish its own output.
 
-1. Pull the official CPU image pinned by `IMAGE`. On the isolated engine,
-   confirm the local image ID matches the digest and the CLI and implementation
-   library match `BINARY` and `LIB`. A different local image layout is refused.
+1. Pull the official CPU image by the complete `IMAGE` reference. Inspect
+   that reference on the isolated engine. Verify Linux ARM64 and the exact
+   reference in `RepoDigests`. The registry index selects ARM64 manifest
+   `sha256:4c479682036e0e35dd79fd56d16114945dd64d04ee146c1a84b82dfd80398b77`.
+   Depending on the Docker image store, the local ID can be the index digest
+   or that manifest's configuration digest, pinned as `ARM64_CONFIG`.
+   The worker checks this mapping before reservation, requires the container
+   to match the observed ID and requested reference, then verifies the CLI
+   and library against `BINARY` and `LIB` before inference.
 2. Stage the [Qwen coding model](https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF/tree/f86cb2c1fa58255f8052cc32aeede1b7482d4361)
    from that revision. Verify the SHA-256 of the Q4_K_M GGUF against `MODEL`.
    Put only those model bytes in a local volume named `toolkit-coder-v1` as

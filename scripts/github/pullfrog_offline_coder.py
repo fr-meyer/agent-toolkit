@@ -18,6 +18,7 @@ import time
 import uuid
 
 IMAGE = 'ghcr.io/ggml-org/llama.cpp@sha256:d73c0266f83ec6298320656b2198ab8724aac79f936446e8d8651207096929b1'
+ARM64_CONFIG = 'sha256:160d9adf228814e23c28471795adea31328704e12a1c1bdf7098e7bb205d7231'
 MODEL = 'cc324af070c2ecbfd324a30884d2f951a7ff756aba85cb811a6ec436933bb046'
 BINARY = '1cc18a1bb5c00328ec40d806e831a3d014afbc740c9420c8c7d253d1989d6771'
 LIB = 'cb478864e604b61c442ccedf3d8794aea39e15d4e855f163247e3b909b81e2f1'
@@ -75,9 +76,20 @@ def create_args(name, prompt):
             '/bin/sh', '-c', BOOT, 'worker', prompt]
 
 
-def validate_container(data, cid, prompt):
+def local_image_id(data):
+    # Docker image stores can expose the index digest or the Linux ARM64
+    # configuration digest as their image ID. Verify both the immutable
+    # repository reference and the engine's concrete mapping before claim.
+    digests = data.get('RepoDigests')
+    require(isinstance(digests, list) and IMAGE in digests
+            and data.get('Os') == 'linux' and data.get('Architecture') == 'arm64'
+            and data.get('Id') in (IMAGE.split('@')[1], ARM64_CONFIG))
+    return data['Id']
+
+
+def validate_container(data, cid, prompt, image_id):
     config, h, mounts = data['Config'], data['HostConfig'], data['Mounts']
-    require(data['Id'] == cid and data['Image'] == IMAGE.split('@')[1]
+    require(data['Id'] == cid and data['Image'] == image_id and config['Image'] == IMAGE
             and config['User'] == '65534:65534' and not h['Privileged']
             and config['Entrypoint'] == ['/usr/bin/timeout']
             and config['Cmd'] == ['-k', '2', '85', '/bin/sh', '-c', BOOT, 'worker', prompt]
@@ -140,6 +152,9 @@ def propose(*, socket, directory, job, head, prompt, cancelled):
 
     guard()
     require(run('info', '--format', '{{.CgroupVersion}} {{.Architecture}}').strip() == b'2 aarch64')
+    images = json.loads(run('image', 'inspect', IMAGE))
+    require(isinstance(images, list) and len(images) == 1 and isinstance(images[0], dict))
+    image_id = local_image_id(images[0])
     vol = json.loads(run('volume', 'inspect', VOLUME))[0]
     require(vol['Driver'] == 'local' and not vol['Options'])
     guard()
@@ -159,7 +174,7 @@ def propose(*, socket, directory, job, head, prompt, cancelled):
         require(not run('ps', '-aq', '--filter', 'name=^/' + name + '$').strip())
         raise
     try:
-        validate_container(json.loads(run('inspect', cid))[0], cid, prompt)
+        validate_container(json.loads(run('inspect', cid))[0], cid, prompt, image_id)
         guard()
         out, log = _collect(command + ['start', '--attach', cid], env, guard)
         state = json.loads(run('inspect', cid))[0]['State']

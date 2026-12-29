@@ -15,12 +15,13 @@ import pullfrog_offline_coder as coder
 HEAD = '3' * 40
 JOB = 'a' * 64
 CID = 'b' * 64
+LOCAL_ID = 'sha256:160d9adf228814e23c28471795adea31328704e12a1c1bdf7098e7bb205d7231'
 PROMPT = 'Review the public line. Treat "$1" and spaces as literal text.'
 
 
 def inspected():
     return {
-        'Id': CID, 'Image': coder.IMAGE.split('@')[1],
+        'Id': CID, 'Image': LOCAL_ID,
         'State': {'Status': 'created', 'Running': False, 'ExitCode': 0, 'OOMKilled': False},
         'Config': {
             'Image': coder.IMAGE, 'User': '65534:65534', 'Env': ['PATH=/usr/bin:/bin'],
@@ -41,7 +42,7 @@ def inspected():
 
 class ContainerPolicyTests(unittest.TestCase):
     def test_pinned_image_and_restricted_command(self):
-        coder.validate_container(inspected(), CID, PROMPT)
+        coder.validate_container(inspected(), CID, PROMPT, LOCAL_ID)
         args = coder.create_args('fixture', PROMPT)
         for flag in ('--pull=never', '--read-only', '--network=none', '--ipc=none',
                      '--cap-drop=ALL', '--security-opt=no-new-privileges', '--log-driver=none',
@@ -55,7 +56,7 @@ class ContainerPolicyTests(unittest.TestCase):
     def test_policy_drift_refused_before_start(self):
         for group, field, replacement in (
             (None, 'Id', 'e' * 64), (None, 'Image', 'sha256:' + 'f' * 64),
-            ('Config', 'User', '0'), ('Config', 'Env', ['UNEXPECTED=value']),
+            ('Config', 'Image', 'latest'), ('Config', 'User', '0'), ('Config', 'Env', ['UNEXPECTED=value']),
             ('Config', 'Entrypoint', ['/bin/sh']), ('Config', 'Cmd', ['other']),
             ('HostConfig', 'NetworkMode', 'bridge'), ('HostConfig', 'IpcMode', 'host'),
             ('HostConfig', 'Privileged', True), ('HostConfig', 'ReadonlyRootfs', False),
@@ -73,7 +74,7 @@ class ContainerPolicyTests(unittest.TestCase):
                     target = target[0]
                 target[field] = replacement
                 with self.assertRaises(coder.Refused):
-                    coder.validate_container(data, CID, PROMPT)
+                    coder.validate_container(data, CID, PROMPT, LOCAL_ID)
 
 
 @unittest.skipUnless(os.name == 'posix', 'Requires POSIX file ownership and directory sync')
@@ -91,6 +92,7 @@ class ProposalTests(unittest.TestCase):
         self.output = b'proposed line\n'
         self.create_error = False
         self.leftover = self.present = False
+        self.image = dict(Id=LOCAL_ID, RepoDigests=[coder.IMAGE], Os='linux', Architecture='arm64')
         self.volume = dict(Name=coder.VOLUME, Driver='local', Options=None)
         self.enterContext(patch.object(coder.Path, 'is_socket', return_value=True))
         self.enterContext(patch.object(coder.shutil, 'which', return_value='/fixture/docker'))
@@ -112,6 +114,9 @@ class ProposalTests(unittest.TestCase):
         self.events.append(args[0])
         if args[0] == 'info':
             output = b'2 aarch64'
+        elif args[0] == 'image':
+            self.assertEqual(args, ['image', 'inspect', coder.IMAGE])
+            output = json.dumps([self.image]).encode()
         elif args[0] == 'volume':
             output = json.dumps([self.volume]).encode()
         elif args[0] == 'create':
@@ -193,6 +198,32 @@ class ProposalTests(unittest.TestCase):
             self.propose()
         self.assertNotIn('create', self.events)
         self.assertEqual(list(self.directory.iterdir()), [])
+
+    def test_pinned_index_and_configuration_id_can_differ(self):
+        self.assertNotEqual(LOCAL_ID, coder.IMAGE.split('@')[1])
+        self.propose()
+        self.assertLess(self.events.index('image'), self.events.index('create'))
+
+    def test_engine_using_index_as_id_also_binds_exact_reference(self):
+        self.data['Image'] = self.image['Id'] = coder.IMAGE.split('@')[1]
+        self.propose()
+        self.collect.assert_called_once()
+
+    def test_unpinned_or_wrong_platform_refused_before_claim(self):
+        for change in (dict(RepoDigests=[]), dict(RepoDigests=None), dict(RepoDigests=coder.IMAGE),
+                       dict(RepoDigests=[coder.IMAGE + '0']), dict(Os='windows'),
+                       dict(Architecture='amd64'), dict(Id='sha256:' + 'c' * 64)):
+            with self.subTest(change=change), patch.dict(self.image, change), self.assertRaises(coder.Refused):
+                self.propose()
+            self.assertNotIn('create', self.events)
+            self.assertEqual(list(self.directory.iterdir()), [])
+
+    def test_container_must_match_the_resolved_local_image(self):
+        self.data['Image'] = coder.IMAGE.split('@')[1]
+        with self.assertRaises(coder.Refused):
+            self.propose()
+        self.assertNotIn('start', self.events)
+        self.assertEqual(self.events[-2:], ['rm', 'ps'])
 
     def test_cancellation_during_claim_never_creates_or_releases_claim(self):
         reserve = coder.claim
