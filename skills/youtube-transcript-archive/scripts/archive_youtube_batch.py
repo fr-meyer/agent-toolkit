@@ -243,21 +243,39 @@ def validate_entry(archive_root: Path, entry: dict[str, Any], *, require_summari
     folder = archive_root / str(video_id)
     manifest = entry.get("manifest") or {}
     errors: list[str] = []
+    source = entry.get("transcript_source")
     try:
-        metadata_storage.validate_manifest_files(folder, manifest)
+        files = metadata_storage.validate_manifest_files(folder, manifest)
         metadata_storage.read_metadata_json(folder, manifest)
+        if manifest.get("transcript_source", source) != source:
+            errors.append("transcript source differs from the batch manifest")
+        if source == "none":
+            # The helper reports the operation (e.g. reused) in stdout. Only
+            # the stored capture can confirm that no captions were available.
+            stored = metadata_storage.read_manifest(folder)
+            if (
+                entry.get("status") not in ("metadata-only-no-captions", "reused")
+                or manifest.get("video_id") != video_id
+                or stored.get("status") != "metadata-only-no-captions"
+                or stored.get("transcript_source") != "none"
+                or stored.get("video_id") != video_id
+                or stored.get("files") != files
+                or stored.get("metadata_storage") != manifest.get("metadata_storage")
+                or not {"manifest.json", "report.md", "subtitles-list.txt"}.issubset(files)
+                or any(path.startswith(("transcript/", "raw/")) for path in files)
+            ):
+                errors.append("inconsistent metadata-only no-caption capture")
     except metadata_storage.MetadataStorageError as exc:
         errors.append(f"metadata integrity: {exc}")
     for path in folder.rglob("*"):
         if path.is_file() and path.suffix.lower() in MEDIA_EXTENSIONS:
             errors.append(f"media file present: {path.relative_to(folder)}")
-    if entry.get("transcript_source") == "none":
-        if entry.get("status") != "metadata-only-no-captions":
-            errors.append("transcript_source is none but status is not metadata-only-no-captions")
-    elif not preferred_transcript_path(archive_root, entry):
-        errors.append("missing cleaned transcript path")
-    if require_summaries and entry.get("transcript_source") != "none":
-        if report_has_placeholder(entry.get("report_path")) or not extract_report_summary(entry.get("report_path")):
+    if source != "none":
+        if not preferred_transcript_path(archive_root, entry):
+            errors.append("missing cleaned transcript path")
+        if require_summaries and (
+            report_has_placeholder(entry.get("report_path")) or not extract_report_summary(entry.get("report_path"))
+        ):
             errors.append("summary pending in report.md")
     return errors
 
