@@ -1,0 +1,35 @@
+id: pullfrog-artifact-inventory-20261107
+title: Retry complete artifact inventories during remediation
+status: preparing_publication
+owner: fr-meyer
+branch: fix/pullfrog-artifact-inventory-20261107
+base_branch: dev
+base_sha: d59277166070dcff82cea88adae15c51d2782b2a
+github:
+  issue: null
+  pull_request: 111
+  url: https://github.com/fr-meyer/agent-toolkit/pull/111
+scope:
+  - .speculoos/manifest.yaml
+  - .speculoos/tasks/pullfrog-artifact-inventory-20261107.yaml
+  - scripts/github/pullfrog_cloud_remediation.py
+  - scripts/github/tests/test_pullfrog_cloud_remediation.py
+  - specs/pullfrog-artifact-inventory-20261107/commit-message.txt
+  - specs/pullfrog-artifact-inventory-20261107/pr-body.md
+non_goals:
+  - merging, live remediation, deployment, release or credential changes
+acceptance:
+  - Accept two consecutive complete inventories and reject incomplete, duplicate, expired or persistently changing evidence.
+  - Preserve all existing history validation and limits.
+delivery_policy:
+  mode: inherit_branch_policy
+publication_boundary:
+  statement: Source review only. No permission to merge, dispatch a pilot, deploy or release.
+documentation_impact:
+  status: not_required
+  rationale: No documentation change is needed. The retry is internal to the existing bounded history reader and changes neither configuration nor the publication contract.
+validation:
+  - python3 -m unittest discover -s scripts/github/tests
+  - git diff --check origin/dev...HEAD
+private_data_scan: required
+publish_authority: Owner authorized source publication and normal checks only.
