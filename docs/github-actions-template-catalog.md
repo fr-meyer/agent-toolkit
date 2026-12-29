@@ -31,6 +31,7 @@ For exact source-to-target bindings, also consult:
 | Name | Type | Canonical source | Live/runtime copy | Primary purpose |
 | --- | --- | --- | --- | --- |
 | Repository similarity preflight CI | Starter | `templates/starter-workflows/repository-similarity-preflight-ci.yml` | `.github/workflows/repository-similarity-preflight-ci.yml` | Repo-local validation entrypoint for the repository-similarity-preflight skill |
+| YouTube transcript archive CI | Starter | `templates/starter-workflows/youtube-transcript-archive-ci.yml` | `.github/workflows/youtube-transcript-archive-ci.yml` | Run offline archive tests on a native Windows runner for the exact PR head |
 | Sync starter-workflow template refs (reusable) | Reusable | `templates/reusable-workflows/sync-starter-workflow-template-refs-reusable.yml` | `.github/workflows/sync-starter-workflow-template-refs-reusable.yml` | Deterministic maintenance workflow that materializes local workflow copies and syncs pinned reusable-workflow refs |
 | Cross-repo workflow updater (reusable) | Reusable | `templates/reusable-workflows/cross-repo-workflow-updater-reusable.yml` | `.github/workflows/cross-repo-workflow-updater-reusable.yml` | Shared engine that clones consumer repos, renders starter-template updates, and opens consumer PRs |
 | Sync starter-workflow template refs (trigger) | Starter | `templates/starter-workflows/sync-starter-workflow-template-refs-trigger.yml` | `.github/workflows/sync-starter-workflow-template-refs-trigger.yml` | Repo-local trigger surface that calls the reusable maintenance workflow on push or manual dispatch |
@@ -285,6 +286,18 @@ Use this as the repo-local validation entrypoint when the repository-similarity-
 ### Notes
 - This is a standalone CI entrypoint rather than a callable `workflow_call` engine, so its canonical source belongs under `templates/starter-workflows/`.
 - It does not call an in-repo reusable workflow and therefore does not need a `templates/workflow-ref-sync-manifest.json` binding.
+
+### YouTube transcript archive CI
+
+The **YouTube archive on Windows** check runs on pull requests that change
+`skills/youtube-transcript-archive/**` or either workflow file listed above.
+It checks the PR head SHA and runs the offline suite with Python 3.13 on
+`windows-2025`. The tests publish and reopen temporary archives, verify manifest
+paths and stop caption retries when a local child process exits with the Windows
+logoff status. They require no YouTube access or provider credentials.
+
+The materialization manifest pairs the starter and live copy. The workflow
+uses no reusable workflow refs.
 
 ## 7. PR automation dogfood (reusable)
 

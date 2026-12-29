@@ -2,6 +2,7 @@
 import importlib.util
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import traceback
 import unittest
@@ -15,6 +16,20 @@ CHOICES = [('en', 'automatic', []), ('fr', 'automatic', []), ('de', 'automatic',
 
 
 class ProcessInterruptionTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == 'win32', 'Requires a native 32-bit Windows exit status')
+    def test_native_windows_exit_status_stops_caption_fallback(self):
+        attempts = []
+
+        def download(lang, source):
+            attempts.append(lang)
+            # Only the child exits. Its signed status is 0xC000026B on Windows.
+            archive.run([sys.executable, '-I', '-c', 'raise SystemExit(-1073741205)'])
+            self.fail('interrupted child returned successfully')
+
+        with self.assertRaisesRegex(archive.YtDlpProcessInterrupted, '0xC000026B'):
+            archive.select_caption_vtt(CHOICES, 'best', False, download)
+        self.assertEqual(attempts, ['en'])
+
     def test_fresh_circuits_stop_after_first_caption_candidate(self):
         cases = (
             ('bot_check', "ERROR: Sign in to confirm you're not a bot"),
