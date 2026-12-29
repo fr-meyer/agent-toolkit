@@ -640,6 +640,7 @@ class PullfrogReviewDraftPublicationTests(unittest.TestCase):
                     "severity": "high",
                     "path": "scripts/example.py",
                     "line": 12,
+                    "side": "RIGHT",
                     "body": "Validate the exact identity before publication.",
                 }
             ],
@@ -652,6 +653,60 @@ class PullfrogReviewDraftPublicationTests(unittest.TestCase):
         self.assertEqual(comment["line"], 12)
         self.assertEqual(comment["side"], "RIGHT")
         self.assertTrue(comment["body"].startswith("**high**:"))
+
+    def test_removed_file_and_addition_publish_together_on_both_review_paths(self):
+        findings = [
+            {"severity": "high", "path": "deleted.py", "line": 27, "side": "LEFT",
+             "body": "The deleted module still has callers."},
+            {"severity": "medium", "path": "new.py", "line": 2, "side": "RIGHT",
+             "body": "The replacement calls the missing module."},
+        ]
+        for model, resolved, schema in (
+            (MODULE.FALLBACK_MODEL, MODULE.FALLBACK_RESOLVED_MODEL, MODULE.RESULT_SCHEMA),
+            (MODULE.PRIMARY_MODEL, MODULE.PRIMARY_RESOLVED_MODEL, MODULE.REREVIEW_RESULT_SCHEMA),
+        ):
+            with self.subTest(schema=schema):
+                client = ReviewPublicationClient()
+                draft = self.draft("findings", findings)
+                draft["model"] = model
+                result = self.publish(
+                    client, draft, model=model, resolved_model=resolved, result_schema=schema
+                )
+                self.assertEqual(result["schema"], schema)
+                self.assertEqual(result["finding_count"], 2)
+                self.assertEqual(len(client.posts), 1)
+                payload = client.posts[0][1]
+                self.assertEqual(payload["commit_id"], HEAD_SHA)
+                self.assertEqual(
+                    [(c["path"], c["line"], c["side"]) for c in payload["comments"]],
+                    [("deleted.py", 27, "LEFT"), ("new.py", 2, "RIGHT")],
+                )
+
+    def test_side_is_part_of_duplicate_detection_and_publication_identity(self):
+        left = {"severity": "high", "path": "updated.py", "line": 3, "side": "LEFT",
+                "body": "This default changes behavior."}
+        right = {**left, "side": "RIGHT"}
+        client = ReviewPublicationClient()
+        self.publish(client, self.draft("findings", [right, left]))
+        self.publish(client, self.draft("findings", [left, right]))
+        self.assertEqual(len(client.posts), 1)
+        self.assertEqual([c["side"] for c in client.posts[0][1]["comments"]], ["LEFT", "RIGHT"])
+        with self.assertRaisesRegex(MODULE.FallbackError, "duplicate_review_draft_finding"):
+            self.publish(ReviewPublicationClient(), self.draft("findings", [left, left]))
+        client = ReviewPublicationClient()
+        self.publish(client, self.draft("findings", [left]))
+        with self.assertRaisesRegex(MODULE.FallbackError, "review_publication_conflict"):
+            self.publish(client, self.draft("findings", [right]))
+        self.assertEqual(len(client.posts), 1)
+
+    def test_missing_or_invalid_side_never_defaults_to_right(self):
+        finding = {"severity": "high", "path": "deleted.py", "line": 1, "body": "Missing check."}
+        for fields in ({}, {"side": None}, {"side": "left"}, {"side": "RIGHT "}, {"side": []}):
+            with self.subTest(fields=fields):
+                client = ReviewPublicationClient()
+                with self.assertRaisesRegex(MODULE.FallbackError, "invalid_review_draft_finding_"):
+                    self.publish(client, self.draft("findings", [{**finding, **fields}]))
+                self.assertEqual(client.posts, [])
 
     def test_publication_is_idempotent_for_the_same_draft_digest(self):
         client = ReviewPublicationClient()
@@ -712,6 +767,7 @@ class PullfrogReviewDraftPublicationTests(unittest.TestCase):
                     "severity": "medium",
                     "path": "scripts/example.py",
                     "line": 12,
+                    "side": "RIGHT",
                     "body": "Ping @octocat and open [proof](https://example.test).",
                 }
             ],
@@ -745,6 +801,7 @@ class PullfrogReviewDraftPublicationTests(unittest.TestCase):
                                 "severity": "low",
                                 "path": "scripts/example.py",
                                 "line": 12,
+                                "side": "LEFT",
                                 "body": value,
                             }
                         ],

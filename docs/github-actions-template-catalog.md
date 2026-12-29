@@ -407,7 +407,7 @@ Use this as the repo-local validation entrypoint when the repository-similarity-
 ### Security boundary
 - inert unless `PULLFROG_REVIEW_FALLBACK_ENABLED` is exactly `true` or a manual dispatch authorizes one exact check/PR/head/base identity
 - evaluator has read-only Actions, checks, contents, and PR access
-- provider job has Pullfrog OIDC plus read-only job permissions; the sealed controller mints one short-lived Pullfrog App lease scoped exactly to `contents: read` plus `pull_requests: write`, forces it through the action's external `GH_TOKEN` route, and revokes it after result capture, preventing the action from minting its normal content/issue/check/action-write MCP token
+- The provider receives read-only GitHub access. The isolated preflight carries its trusted review contract, author policy module and policy JSON. A separate publisher validates each `pullfrog-review-draft.v2` finding and preserves its `LEFT` or `RIGHT` anchor.
 - provider execution is allowed only on `github.run_attempt == 1` and the trusted preflight repeats that check; failed-job reruns skip Astra while retaining the ability to rerun trusted finalization against the first attempt's bounded artifact
 - fresh default-branch finalizer has read access plus check-write and workflow-dispatch authority but no provider identity, content-write, approval, publication, or merge credential; after publishing it revalidates the live PR, gate, contract digest/status, and conclusion before one exact-PR/head controller handoff
 - exactly one failed `Run review-only agent` step and exactly one literal matching failure annotation are required; extra failed steps, annotations, or wording variation fail closed

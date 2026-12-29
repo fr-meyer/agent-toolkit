@@ -438,16 +438,22 @@ def _review_findings(
         if comment_id is None or comment_id < 1 or not valid_path(path) or line < 1 or not body:
             blockers.append("invalid_pullfrog_review_comment")
             continue
+        # Preserve historical unsided anchors. Explicit sides distinguish
+        # deletions from additions at the same line number in a replacement.
+        location = {"path": path, "line": line}
+        if "side" in item:
+            side = _text(item["side"])
+            if side not in {"LEFT", "RIGHT"}:
+                blockers.append("invalid_pullfrog_review_comment")
+                continue
+            location["side"] = side
         body_digest_comment = _digest(body)
-        semantic_id = _digest(
-            {"path": path, "line": line, "body_digest": body_digest_comment}
-        )
+        semantic_id = _digest({**location, "body_digest": body_digest_comment})
         records.append(
             {
                 "id": "finding-" + semantic_id,
                 "severity": "high",
-                "path": path,
-                "line": line,
+                **location,
                 "summary": "pullfrog-comment-" + body_digest_comment,
             }
         )
@@ -484,7 +490,7 @@ def _review_findings(
             "state": _text(review.get("state")).casefold(),
             "body_digest": body_digest,
             "comment_fingerprints": [
-                _digest({"path": item["path"], "line": item["line"], "summary": item["summary"]})
+                _digest({key: item[key] for key in ("path", "line", "side", "summary") if key in item})
                 for item in records
             ],
         }

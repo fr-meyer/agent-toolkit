@@ -1,5 +1,11 @@
+import hashlib
 import json
+import os
 import re
+import subprocess
+import sys
+import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -128,18 +134,109 @@ class PullfrogReviewFallbackWorkflowPolicyTests(unittest.TestCase):
             fallback_section.count("          PULLFROG_FORCE_LOCAL_CLI: '1'\n"),
             1,
         )
-        self.assertIn("pullfrog-review-draft.v1", self.template)
+        self.assertIn("pullfrog-review-draft.v2", self.template)
         self.assertIn("pullfrog-review-fallback-result.v1", self.template)
         self.assertIn("          cwd: source\n", self.template)
         self.assertIn("Seal trusted preflight outside candidate workspace", self.template)
-        self.assertIn('"$RUNNER_TEMP/pullfrog_review_contract.py"', self.template)
-        self.assertIn('python "$RUNNER_TEMP/pullfrog_review_fallback.py" verify-identity', self.template)
+        self.assertIn(
+            'python -I -B -S "$RUNNER_TEMP/pullfrog-fallback-preflight/pullfrog_review_fallback.py" verify-identity',
+            fallback_section,
+        )
         self.assertIn("\"additionalProperties\":false", self.template)
         self.assertIn("needs.evaluate.outputs.status == 'fallback_ready'", self.template)
         self.assertIn("needs.evaluate.outputs.status != 'ignored_fallback_run'", self.template)
         self.assertIn("cancel-in-progress: false", self.template)
         self.assertIn("      github.run_attempt == 1 &&\n", self.template)
         self.assertIn('            --run-attempt "$GITHUB_RUN_ATTEMPT" \\\n', self.template)
+
+    def test_review_draft_requires_explicit_diff_side(self):
+        raw = self.template.split("          output_schema: >-\n", 1)[1].splitlines()[0]
+        schema = json.loads(raw.replace("${{ needs.evaluate.outputs.pr_number }}", "7"))
+        self.assertEqual(schema["properties"]["schema"]["const"], "pullfrog-review-draft.v2")
+        finding = schema["properties"]["findings"]["items"]
+        self.assertEqual(finding["required"], ["severity", "path", "line", "side", "body"])
+        self.assertEqual(finding["properties"]["side"], {"enum": ["LEFT", "RIGHT"]})
+        self.assertFalse(finding["additionalProperties"])
+        prompt = " ".join(self.template.split())
+        self.assertIn("Use LEFT and the original line number for deletions", prompt)
+        self.assertIn("Use RIGHT and the new line number for additions or context", prompt)
+
+    def test_sealed_preflight_after_trusted_checkout_removal(self):
+        seal = self.template.split("      - name: Seal trusted preflight outside candidate workspace", 1)[1]
+        commands = textwrap.dedent(seal.split("        run: |\n", 1)[1].split("\n      - name:", 1)[0])
+        files = ("pullfrog_review_fallback.py", "pullfrog_review_contract.py",
+                 "pullfrog_trusted_author_policy.py", "pullfrog_trusted_author_policy.json")
+        scripts = REPO_ROOT / "scripts/github"
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            workspace = root / "workspace"
+            runner = root / "runner temp"
+            runner.mkdir()
+            trusted = workspace / "trusted-controller/scripts/github"
+            trusted.mkdir(parents=True)
+            for name in files:
+                (trusted / name).write_bytes((scripts / name).read_bytes())
+            (trusted / "unrelated.py").write_text("raise SystemExit(91)\n")
+            env = {"PATH": os.defpath, "HOME": temp, "RUNNER_TEMP": str(runner)}
+            subprocess.run(["bash", "-c", commands], cwd=workspace, env=env, check=True)
+            self.assertFalse((workspace / "trusted-controller").exists())
+            sealed = runner / "pullfrog-fallback-preflight"
+            self.assertEqual({item.name for item in sealed.iterdir()}, set(files))
+            for name in files:
+                self.assertEqual((sealed / name).read_bytes(), (scripts / name).read_bytes())
+                self.assertEqual((sealed / name).stat().st_mode & 0o777, 0o444)
+
+            # Mimic the next checkout. No import or policy read may consult it.
+            candidate = workspace / "source"
+            candidate.mkdir()
+            env["PYTHONPATH"] = str(candidate)
+            for name in (*files, "sitecustomize.py"):
+                (candidate / name).write_text("raise SystemExit(92)\n")
+            policy = json.loads((sealed / files[-1]).read_bytes())
+            repo = policy["repository_slug"]
+            author = policy["trusted_authors"][0]
+            pr = {
+                "number": 7, "state": "open", "draft": False,
+                "user": {"id": author["account_id"], "login": author["login"], "type": author["type"]},
+                "head": {"ref": "feat/example", "sha": "a" * 40, "repo": {"full_name": repo}},
+                "base": {"ref": "dev", "sha": "b" * 40, "repo": {"full_name": repo}},
+            }
+            # Exercise the sealed CLI and real policy loader. Stub only the GET.
+            read_fixture = textwrap.dedent("""
+                import io, runpy, sys, urllib.request
+                sys.argv = sys.argv[1:]
+                repo = sys.argv[sys.argv.index("--repository") + 1]
+                def read(request, timeout):
+                    expected = f"https://fixture.invalid/repos/{repo}/pulls/7"
+                    if request.get_method() != "GET" or request.full_url != expected:
+                        raise AssertionError("unexpected API request")
+                    return io.BytesIO(sys.stdin.buffer.read())
+                urllib.request.urlopen = read
+                runpy.run_path(sys.argv[0], run_name="__main__")
+            """)
+            receipt = root / "preflight.json"
+            command = [
+                sys.executable, "-I", "-B", "-S", "-c", read_fixture,
+                str(sealed / files[0]), "verify-identity", "--api-url", "https://fixture.invalid",
+                "--repository", repo, "--pr-number", "7", "--expected-head-sha", "a" * 40,
+                "--expected-base-sha", "b" * 40, "--run-attempt", "1", "--out", str(receipt),
+            ]
+            env["GITHUB_TOKEN"] = "offline-test"
+            result = subprocess.run(command, cwd=candidate, env=env, input=json.dumps(pr),
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            evidence = json.loads(receipt.read_bytes())
+            self.assertEqual(evidence["status"], "valid")
+            policy["trusted_authors"].sort(key=lambda entry: entry["account_id"])
+            canonical = json.dumps(policy, sort_keys=True, separators=(",", ":")).encode()
+            self.assertEqual(evidence["trusted_author_policy_digest"], hashlib.sha256(canonical).hexdigest())
+            receipt.unlink()
+            (sealed / files[-1]).unlink()
+            result = subprocess.run(command, cwd=candidate, env=env, input=json.dumps(pr),
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("policy_unavailable", result.stderr)
+            self.assertFalse(receipt.exists())
 
     def test_provider_uses_one_scoped_pullfrog_app_lease_and_revokes_it(self):
         fallback_section = self.template.split("  fallback:\n", 1)[1].split(

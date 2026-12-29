@@ -864,6 +864,10 @@ jobs:
             push tool. Inspect the complete diff and return only the required
             structured review draft. A separate trusted publisher will revalidate
             the exact identity and publish the draft.
+            Anchor each finding to a visible diff line. Use LEFT and the original
+            line number for deletions, including entirely removed files. Use RIGHT
+            and the new line number for additions or context. Use the file path
+            shown in the PR diff.
           timeout: 20m
           cwd: source
           model: openai/gpt-sol
@@ -872,7 +876,7 @@ jobs:
           shell: restricted
           progress_comments: disabled
           output_schema: >-
-            {"type":"object","additionalProperties":false,"required":["schema","status","repository","pr_number","base_sha","head_sha","model","effort","verdict","finding_count","summary","findings"],"properties":{"schema":{"const":"pullfrog-review-draft.v1"},"status":{"const":"review_ready"},"repository":{"const":"${{ github.repository }}"},"pr_number":{"const":${{ needs.evaluate.outputs.pr_number }}},"base_sha":{"const":"${{ needs.evaluate.outputs.base_sha }}"},"head_sha":{"const":"${{ needs.publish.outputs.result_head_sha }}"},"model":{"const":"openai/gpt-sol"},"effort":{"const":"xhigh"},"verdict":{"enum":["clean","findings"]},"finding_count":{"type":"integer","minimum":0,"maximum":50},"summary":{"type":"string","minLength":1,"maxLength":12000},"findings":{"type":"array","maxItems":50,"items":{"type":"object","additionalProperties":false,"required":["severity","path","line","body"],"properties":{"severity":{"enum":["blocker","high","medium","low"]},"path":{"type":"string","minLength":1,"maxLength":1024},"line":{"type":"integer","minimum":1},"body":{"type":"string","minLength":1,"maxLength":4000}}}}}}
+            {"type":"object","additionalProperties":false,"required":["schema","status","repository","pr_number","base_sha","head_sha","model","effort","verdict","finding_count","summary","findings"],"properties":{"schema":{"const":"pullfrog-review-draft.v2"},"status":{"const":"review_ready"},"repository":{"const":"${{ github.repository }}"},"pr_number":{"const":${{ needs.evaluate.outputs.pr_number }}},"base_sha":{"const":"${{ needs.evaluate.outputs.base_sha }}"},"head_sha":{"const":"${{ needs.publish.outputs.result_head_sha }}"},"model":{"const":"openai/gpt-sol"},"effort":{"const":"xhigh"},"verdict":{"enum":["clean","findings"]},"finding_count":{"type":"integer","minimum":0,"maximum":50},"summary":{"type":"string","minLength":1,"maxLength":12000},"findings":{"type":"array","maxItems":50,"items":{"type":"object","additionalProperties":false,"required":["severity","path","line","side","body"],"properties":{"severity":{"enum":["blocker","high","medium","low"]},"path":{"type":"string","minLength":1,"maxLength":1024},"line":{"type":"integer","minimum":1},"side":{"enum":["LEFT","RIGHT"]},"body":{"type":"string","minLength":1,"maxLength":4000}}}}}}
 
       - name: Capture bounded re-review draft
         if: always()

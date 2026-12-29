@@ -35,7 +35,7 @@ RESULT_RECEIPT_SCHEMA = "pullfrog-review-fallback-result-receipt.v2"
 REREVIEW_RESULT_SCHEMA = "pullfrog-exact-head-rereview-result.v1"
 REREVIEW_RECEIPT_SCHEMA = "pullfrog-exact-head-rereview-receipt.v2"
 PRIMARY_RESULT_SCHEMA = "pullfrog-primary-review-result.v1"
-REVIEW_DRAFT_SCHEMA = "pullfrog-review-draft.v1"
+REVIEW_DRAFT_SCHEMA = "pullfrog-review-draft.v2"
 REREVIEW_RECONCILIATION_SCHEMA = "pullfrog-rereview-thread-reconciliation.v2"
 CONTROLLER_HANDOFF_SCHEMA = "pullfrog-controller-handoff.v2"
 TOKEN_LEASE_SCHEMA = "pullfrog-review-fallback-token-lease.v1"
@@ -767,14 +767,15 @@ def _validated_review_draft(
         raise FallbackError("invalid_review_draft_verdict")
 
     findings: list[dict[str, Any]] = []
-    fingerprints: set[tuple[str, int, str]] = set()
+    fingerprints: set[tuple[str, int, str, str]] = set()
     for raw in raw_findings:
         finding = _mapping(raw)
-        if set(finding) != {"severity", "path", "line", "body"}:
+        if set(finding) != {"severity", "path", "line", "side", "body"}:
             raise FallbackError("invalid_review_draft_finding_shape")
         severity = _text(finding.get("severity"))
         path = _text(finding.get("path"))
         line = _integer(finding.get("line"))
+        side = _text(finding.get("side"))
         body = _sanitized_review_text(
             finding.get("body"),
             maximum=REVIEW_DRAFT_MAX_BODY_CHARS,
@@ -782,16 +783,21 @@ def _validated_review_draft(
         )
         if severity not in REVIEW_DRAFT_SEVERITIES:
             raise FallbackError("invalid_review_draft_finding_severity")
-        if not review_contract.valid_path(path) or line is None or line < 1:
+        if (
+            not review_contract.valid_path(path)
+            or line is None
+            or line < 1
+            or side not in {"LEFT", "RIGHT"}
+        ):
             raise FallbackError("invalid_review_draft_finding_location")
-        fingerprint = (path, line, " ".join(body.split()).casefold())
+        fingerprint = (path, line, side, " ".join(body.split()).casefold())
         if fingerprint in fingerprints:
             raise FallbackError("duplicate_review_draft_finding")
         fingerprints.add(fingerprint)
         findings.append(
-            {"severity": severity, "path": path, "line": line, "body": body}
+            {"severity": severity, "path": path, "line": line, "side": side, "body": body}
         )
-    findings.sort(key=lambda item: (item["path"], item["line"], item["body"]))
+    findings.sort(key=lambda item: (item["path"], item["line"], item["side"], item["body"]))
     return {
         **expected,
         "verdict": verdict,
@@ -900,7 +906,7 @@ def publish_review_draft(
         {
             "path": item["path"],
             "line": item["line"],
-            "side": "RIGHT",
+            "side": item["side"],
             "body": (
                 f"**{item['severity']}**: "
                 f"{_render_untrusted_review_text(item['body'])}"

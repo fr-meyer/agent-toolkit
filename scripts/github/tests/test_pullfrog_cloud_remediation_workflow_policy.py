@@ -229,7 +229,15 @@ class PullfrogCloudRemediationWorkflowPolicyTests(unittest.TestCase):
         self.assertIn("          effort: xhigh\n", rereview)
         self.assertIn("          push: disabled\n", rereview)
         self.assertIn("          shell: restricted\n", rereview)
-        self.assertIn("pullfrog-review-draft.v1", rereview)
+        schema_line = next(line.strip() for line in rereview.splitlines()
+                           if '"pullfrog-review-draft.v2"' in line)
+        schema = json.loads(re.sub(r"\$\{\{[^}]+\}\}", "1", schema_line))
+        item = schema["properties"]["findings"]["items"]
+        self.assertEqual(set(item["required"]), {"severity", "path", "line", "side", "body"})
+        self.assertEqual(item["properties"]["side"], {"enum": ["LEFT", "RIGHT"]})
+        self.assertFalse(item["additionalProperties"])
+        self.assertIn("Use LEFT", rereview)
+        self.assertIn("Use RIGHT", rereview)
         self.assertIn("pullfrog-exact-head-rereview-result.v1", publish_rereview)
         self.assertIn(
             "pullfrog-exact-head-rereview-provider-${{ github.run_id }}", rereview
