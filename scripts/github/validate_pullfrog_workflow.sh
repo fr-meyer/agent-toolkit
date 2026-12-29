@@ -37,6 +37,8 @@ tar -xzf "$tmp_dir/$archive_name" -C "$tmp_dir" actionlint
   "$repo_root/.github/workflows/pullfrog-standalone-admission.yml" \
   "$repo_root/templates/starter-workflows/pullfrog-standalone-ci.yml" \
   "$repo_root/.github/workflows/pullfrog-standalone-ci.yml" \
+  "$repo_root/templates/starter-workflows/speculoos-trusted-canary.yml" \
+  "$repo_root/.github/workflows/speculoos-trusted-canary.yml" \
   "$repo_root/templates/starter-workflows/speculoos.yml" \
   "$repo_root/.github/workflows/speculoos.yml"
 
@@ -44,11 +46,11 @@ policy_tests=(
   "$repo_root/scripts/github/tests/test_pullfrog_cloud_coordinator_workflow_policy.py"
   "$repo_root/scripts/github/tests/test_pullfrog_cloud_remediation_workflow_policy.py"
   "$repo_root/scripts/github/tests/test_pullfrog_review_fallback_workflow_policy.py"
-  "$repo_root/scripts/github/tests/test_pullfrog_speculoos_workflow_policy.py"
+  "$repo_root/scripts/github/tests/test_pullfrog_trusted_author_policy.py"
   "$repo_root/scripts/github/tests/test_pullfrog_workflow_policy.py"
 )
 
-# Execute the protected test files directly in isolated mode. unittest discovery
+# Execute the trusted test files directly in isolated mode. unittest discovery
 # prepends its candidate-controlled start directory to sys.path, which would let
 # an adjacent namesake such as json.py replace a standard-library import.
 for policy_test in "${policy_tests[@]}"; do

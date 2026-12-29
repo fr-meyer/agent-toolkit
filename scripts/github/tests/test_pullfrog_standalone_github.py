@@ -18,14 +18,15 @@ ROOT = Path(__file__).resolve().parents[3]
 class GitHubAdmissionTests(unittest.TestCase):
     def setUp(self):
         self.actor = {'id': 123, 'login': 'fixture', 'type': 'User'}
-        self.policy = {'enabled': True, 'repository_slug': 'owner/repo',
+        self.policy = {'enabled': True, 'repository_slug': 'fr-meyer/agent-toolkit',
             'initiators': [{'account_id': 123, 'login': 'fixture', 'type': 'User'}],
             'allowed_paths': ['src'], 'protected_refs': ['dev', 'main'],
             'budget': {'max_attempts': 2, 'max_seconds': 500, 'max_cost_microusd': 0}}
         self.pr = {'number': 1, 'state': 'open', 'title': 'Fix fixture', 'body': 'Scoped task',
-            'base': {'ref': 'dev', 'sha': 'a'*40, 'repo': {'full_name': 'owner/repo'}},
-            'head': {'ref': 'fix/example', 'sha': 'b'*40, 'repo': {'full_name': 'owner/repo'}}}
-        self.event = {'action': 'created', 'sender': self.actor, 'repository': {'full_name': 'owner/repo'},
+            'draft': False, 'user': {'id': 26621962, 'login': 'fr-meyer', 'type': 'User'},
+            'base': {'ref': 'dev', 'sha': 'a'*40, 'repo': {'full_name': 'fr-meyer/agent-toolkit'}},
+            'head': {'ref': 'fix/example', 'sha': 'b'*40, 'repo': {'full_name': 'fr-meyer/agent-toolkit'}}}
+        self.event = {'action': 'created', 'sender': self.actor, 'repository': {'full_name': 'fr-meyer/agent-toolkit'},
             'issue': {'number': 1, 'pull_request': {}},
             'comment': {'id': 44, 'created_at': '1970-01-01T00:01:40Z', 'body': '/pr-automation run'}}
         self.calls = []
@@ -33,14 +34,24 @@ class GitHubAdmissionTests(unittest.TestCase):
         class Client:
             def get(self, path):
                 owner.calls.append(path)
-                if path == '/repos/owner/repo': return {'full_name': 'owner/repo', 'default_branch': 'main'}
-                if path == '/repos/owner/repo/pulls/1': return copy.deepcopy(owner.pr)
-                if path == '/repos/owner/repo/actions/runs/99': return {'id': 99, 'event': 'workflow_dispatch', 'path': '.github/workflows/pullfrog-standalone-admission.yml', 'created_at': '1970-01-01T00:01:40Z'}
+                if path == '/repos/fr-meyer/agent-toolkit': return {'full_name': 'fr-meyer/agent-toolkit', 'default_branch': 'main'}
+                if path == '/repos/fr-meyer/agent-toolkit/pulls/1': return copy.deepcopy(owner.pr)
+                if path == '/repos/fr-meyer/agent-toolkit/actions/runs/99': return {'id': 99, 'event': 'workflow_dispatch', 'path': '.github/workflows/pullfrog-standalone-admission.yml', 'created_at': '1970-01-01T00:01:40Z'}
                 raise RuntimeError('unexpected request')
         self.client = Client()
 
-    def build(self, kind='issue_comment', now=110):
-        return gh.build_bundle(self.event, kind, self.policy, self.client, run_id=99, now=now)
+    def build(self, kind='issue_comment', now=110, *, for_execution=False):
+        return gh.build_bundle(self.event, kind, self.policy, self.client, run_id=99, now=now,
+                               for_execution=for_execution)
+
+    def test_effectful_ingress_requires_the_pr_author_independently_of_initiator(self):
+        request = self.build(for_execution=True)['request']
+        self.assertRegex(request['pr_authority_digest'], r'^[0-9a-f]{64}$')
+        self.assertNotEqual(request['initiator']['account_id'], self.pr['user']['id'])
+        self.pr['user']['id'] += 1
+        with self.assertRaisesRegex(contract.ContractError, 'pr_authority_denied'):
+            self.build(for_execution=True)
+        self.assertNotIn('pr_authority_digest', self.build()['request'])
 
     def test_exact_authorized_comment_stable_scope(self):
         a, b = self.build(), self.build(now=120)
@@ -97,7 +108,7 @@ class GitHubAdmissionTests(unittest.TestCase):
         policy, event = root / 'policy.json', root / 'event.json'
         policy.write_text(json.dumps(self.policy))
         event.write_text(json.dumps(self.event))
-        env = {'GITHUB_REPOSITORY': 'owner/repo', 'GITHUB_EVENT_PATH': str(event),
+        env = {'GITHUB_REPOSITORY': 'fr-meyer/agent-toolkit', 'GITHUB_EVENT_PATH': str(event),
                'GITHUB_EVENT_NAME': kind, 'GITHUB_RUN_ID': '99'}
         logs = io.StringIO()
         with patch.dict(os.environ, env, clear=True), patch.object(gh.time, 'time', return_value=110), \

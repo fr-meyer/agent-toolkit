@@ -61,6 +61,10 @@
     {
       "source": "templates/starter-workflows/pullfrog-standalone-ci.yml",
       "target": ".github/workflows/pullfrog-standalone-ci.yml"
+    },
+    {
+      "source": "templates/starter-workflows/speculoos-trusted-canary.yml",
+      "target": ".github/workflows/speculoos-trusted-canary.yml"
     }
   ]
 }

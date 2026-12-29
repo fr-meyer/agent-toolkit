@@ -9,10 +9,9 @@ LIVE = REPO_ROOT / ".github/workflows/pullfrog-cloud-coordinator-dry-run.yml"
 PULLFROG_TEMPLATE = REPO_ROOT / "templates/starter-workflows/pullfrog.yml"
 PULLFROG_LIVE = REPO_ROOT / ".github/workflows/pullfrog.yml"
 MANIFEST = REPO_ROOT / "templates/repo-workflow-materialization-manifest.json"
-SPECULOOS_MANIFEST = REPO_ROOT / ".speculoos/manifest.yaml"
-ACTORS = REPO_ROOT / ".speculoos/actors.json"
-PUBLISH_POLICY = REPO_ROOT / ".speculoos/publish-policy.yaml"
-REVIEW_EVIDENCE = REPO_ROOT / ".speculoos/review-evidence.json"
+BOOTSTRAP = REPO_ROOT / "docs/pullfrog-default-branch-controller-bootstrap.md"
+REMEDIATION = REPO_ROOT / ".github/workflows/pullfrog-cloud-remediation-loop.yml"
+FALLBACK = REPO_ROOT / ".github/workflows/pullfrog-review-fallback.yml"
 EXPECTED_HEADER = (
     "# Managed by templates/repo-workflow-materialization-manifest.json.\n"
     "# Edit templates/starter-workflows/pullfrog-cloud-coordinator-dry-run.yml, then rematerialize the live workflow.\n"
@@ -115,64 +114,22 @@ class PullfrogCloudCoordinatorWorkflowPolicyTests(unittest.TestCase):
         self.assertNotIn("snapshot.json", self.template)
         self.assertNotIn("review_comments", self.template)
 
-    def test_pullfrog_is_the_only_required_ai_reviewer(self):
-        actors = json.loads(ACTORS.read_text(encoding="utf-8"))
-        evidence = json.loads(REVIEW_EVIDENCE.read_text(encoding="utf-8"))
-        manifest = SPECULOOS_MANIFEST.read_text(encoding="utf-8")
-        publish_policy = PUBLISH_POLICY.read_text(encoding="utf-8")
-
-        self.assertEqual(actors["defaults"]["review_actor"], "pullfrog_review")
-        feature_to_non_stable, dev_to_stable = actors["branch_policies"]
-        for branch in actors["branch_policies"]:
-            self.assertEqual(branch["review_actor"], "pullfrog_review")
-        self.assertTrue(feature_to_non_stable["auto_merge"]["enabled"])
-        self.assertEqual(
-            feature_to_non_stable["auto_merge"]["actor"],
-            "github_actions_non_stable_auto_merge",
-        )
-        self.assertEqual(
-            feature_to_non_stable["auto_merge"]["base_policy"],
-            "any_valid_branch_except_forbidden",
-        )
-        self.assertEqual(
-            feature_to_non_stable["auto_merge"]["forbidden_base_refs"],
-            ["main", "master"],
-        )
-        self.assertFalse(dev_to_stable["auto_merge"]["enabled"])
-        auto_merge_actor = actors["profiles"][
-            "github_actions_non_stable_auto_merge"
-        ]
-        self.assertEqual(
-            auto_merge_actor["base_policy"],
-            "any_valid_branch_except_forbidden",
-        )
-        self.assertEqual(auto_merge_actor["forbidden_base_refs"], ["main", "master"])
-        self.assertEqual(actors["profiles"]["mergeguez_review"]["roles"], [])
-        self.assertTrue(actors["profiles"]["pullfrog_review"]["required_for_merge"])
-        self.assertFalse(actors["profiles"]["pullfrog_review"]["push_enabled"])
-
-        requirements = evidence["requirements"]
-        self.assertEqual(
-            requirements["reviewer_groups"]["required_pr_review"]["primary"],
-            ["pullfrog_review"],
-        )
-        self.assertIn("speculoos_evidence", requirements["required_sources"])
-        self.assertEqual(
-            requirements["reviewers"]["mergeguez_review"]["policy"], "disabled"
+    def test_pullfrog_is_the_only_ai_reviewer_in_the_serving_closure(self):
+        bootstrap = BOOTSTRAP.read_text(encoding="utf-8")
+        remediation = REMEDIATION.read_text(encoding="utf-8")
+        fallback = FALLBACK.read_text(encoding="utf-8")
+        serving_text = "\n".join(
+            [self.template, self.live, remediation, fallback, bootstrap]
         )
 
-        self.assertIn("  review_actor: pullfrog_review\n", manifest)
-        self.assertRegex(
-            manifest,
-            r"(?s)mergeguez_review:\n\s+policy: disabled\b.*required_pr_review:.*primary:\n\s+- pullfrog_review\b",
-        )
-        self.assertIn("    - exact_head_pullfrog_review\n", publish_policy)
-        self.assertIn(
-            "      auto_merge_actor: github_actions_non_stable_auto_merge\n",
-            publish_policy,
-        )
-        self.assertIn("      auto_merge_enabled: false\n", publish_policy)
-        self.assertNotIn("exact_head_mergeguez_review", publish_policy)
+        self.assertIn("pullfrog/pullfrog@", serving_text)
+        self.assertNotIn("coderabbit", serving_text.lower())
+        self.assertNotIn("mergeguez review", serving_text.lower())
+        self.assertIn("Pullfrog-native repository-wide auto-merge remains disabled", bootstrap)
+        self.assertIn("The standalone atomic protocol is limited to `dev`", bootstrap)
+        self.assertIn("Stable promotion requires a separate owner-authorized PR", bootstrap)
+        self.assertIn("no merge job or contents-write grant", bootstrap)
+        self.assertNotIn("auto_merge_eligible:", remediation)
 
 
 if __name__ == "__main__":

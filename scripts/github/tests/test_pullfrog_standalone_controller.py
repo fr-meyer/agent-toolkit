@@ -22,6 +22,11 @@ class ControllerTests(unittest.TestCase):
         self.journal = ctl.Journal(self.path)
         self.f = cf.WorkerTests(); self.f.setUp()
         self.request = copy.deepcopy(self.f.r)
+        author = df.legacy.identity()
+        self.request['pr_authority_digest'] = contract.digest(dict(
+            author=dict(account_id=author['author_account_id'], login=author['author_login'], type=author['author_type']),
+            policy=dict(schema=author['trusted_author_policy_schema'], repository_slug=author['repository_slug'],
+                        digest=author['trusted_author_policy_digest'])))
         self.policy = {'initiators': [self.request['initiator']], 'repositories': [self.request['repository_slug']], 'policy_modes': ['standalone']}
         self.event = {'kind': 'issue_comment', 'delivery_id': 'one', 'actor': self.request['initiator'], 'command': '/pr-automation run', 'head_sha': self.request['head_sha']}
         self.context = {'binding': contract.binding(self.request), 'context': 'Fixture request'}
@@ -110,7 +115,7 @@ class ControllerTests(unittest.TestCase):
         bound = contract.binding(self.request, head_sha=plan['result_head_sha'])
         snapshot['binding'] = bound
         for key in ('expected_identity', 'observed_identity'):
-            snapshot[key] = copy.deepcopy(self.destination)
+            snapshot[key].update(copy.deepcopy(self.destination))
             snapshot[key]['head_sha'] = plan['result_head_sha']
         snapshot['reviews'][0]['commit_id'] = plan['result_head_sha']
         for check in snapshot['check_runs']:

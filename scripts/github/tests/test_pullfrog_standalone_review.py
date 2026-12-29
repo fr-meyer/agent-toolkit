@@ -48,6 +48,16 @@ class ReviewTests(unittest.TestCase):
         d = a.pop("evidence_digest")
         self.assertEqual(d, self.adapter.digest(a))
 
+    def test_review_of_a_fork_cannot_certify_a_standalone_request(self):
+        for field in ("head_repository_slug", "base_repository_slug"):
+            with self.subTest(field=field):
+                request, snapshot = self.fixture()
+                for key in ("expected_identity", "observed_identity"):
+                    snapshot[key][field] = "another-owner/agent-toolkit"
+                result = self.adapter.normalize(request, snapshot)
+                self.assertEqual(result["status"], "incomplete")
+                self.assertIn("request_review_repository_mismatch", result["blockers"])
+
     def test_adversarial_mutations(self):
         cases = [
             lambda s: s["reviews"][0]["user"].update(id=457),

@@ -221,7 +221,7 @@ class ControllerAdapterTests(unittest.TestCase):
         _, snapshot = df.ReviewTests().fixture()
         snapshot['binding'] = contract.binding(self.f.request, head_sha='3'*40)
         for key in ('expected_identity', 'observed_identity'):
-            snapshot[key] = copy.deepcopy(self.f.destination)
+            snapshot[key].update(copy.deepcopy(self.f.destination))
             snapshot[key]['head_sha'] = '3'*40
         snapshot['reviews'][0]['commit_id'] = '3'*40
         for check in snapshot['check_runs']:

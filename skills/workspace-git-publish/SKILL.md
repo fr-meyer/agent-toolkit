@@ -51,15 +51,7 @@ Publish a workspace without losing work or blending unrelated changes. When the 
 
 ## OpenClaw Workspace Notes
 
-For `workspace-franck`, check local notes such as `TOOLS.md` before pushing. The workspace may use a publish bridge because GitHub write credentials live outside the container. In that setup, a clean-tree guard means "do not publish accidental partial work"; it does not mean "give up while publishable thematic changes remain."
-
-Common publishable groups in that workspace include:
-
-- OpenKB/PageIndex scripts, tests, and runbooks
-- todo vault and dashboard updates
-- daily memory traces
-- YouTube transcript archive batches
-- operational notes under `memory/openclaw/`
+Check local instructions such as `TOOLS.md` before pushing. A workspace may use a publish bridge because GitHub write credentials live outside the container. If the bridge requires a clean tree, separate the approved changes and preserve other work. Keep personal notes, memory, transcripts, credentials and private local paths out of public commits. Inspect each proposed diff against its intended destination before publishing.
 
 ## Good Commit Messages
 

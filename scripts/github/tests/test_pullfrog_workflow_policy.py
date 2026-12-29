@@ -85,9 +85,10 @@ class PullfrogWorkflowPolicyTests(unittest.TestCase):
             "test_pullfrog_cloud_coordinator_workflow_policy.py",
             "test_pullfrog_cloud_remediation_workflow_policy.py",
             "test_pullfrog_review_fallback_workflow_policy.py",
-            "test_pullfrog_speculoos_workflow_policy.py",
+            "test_pullfrog_trusted_author_policy.py",
             "test_pullfrog_workflow_policy.py",
         ]
+        self.assertNotIn("test_pullfrog_speculoos_workflow_policy.py", validator)
         for test_name in expected_policy_tests:
             self.assertEqual(validator.count(test_name), 1)
         self.assertIn('python3 -I "$policy_test" -v', validator)
@@ -148,7 +149,9 @@ class PullfrogWorkflowPolicyTests(unittest.TestCase):
             ],
         )
         self.assertNotIn("${{ secrets.", self.template)
-        self.assertNotRegex(self.template, r"(?m)^\s+env:\s*$")
+        self.assertNotIn("          GH_TOKEN:", self.template)
+        self.assertIn("          PULLFROG_FORCE_LOCAL_CLI: '1'\n", self.template)
+        self.assertEqual(self.template.count("        env:\n"), 1)
 
 
 if __name__ == "__main__":

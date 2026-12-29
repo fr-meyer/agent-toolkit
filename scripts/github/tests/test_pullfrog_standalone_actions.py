@@ -23,13 +23,15 @@ class Client:
         self.posts = []
         self.lost = False
         self.head = request['head_sha']
+        author = legacy.identity()
+        self.author = dict(id=author['author_account_id'], login=author['author_login'], type=author['author_type'])
     def get(self, path, **bounds):
         if bounds.get("before_send"):
             bounds["before_send"]()
         if '/jobs?' in path:
             return {'total_count':1,'jobs':[{'id':9,'run_id':7,'head_sha':self.head,'steps':getattr(self,'steps',[]),'conclusion':getattr(self,'job_conclusion','skipped')}]}
         if '/pulls/' in path:
-            return dict(number=self.r['pr_number'], state='open',
+            return dict(number=self.r['pr_number'], state='open', draft=False, user=copy.deepcopy(self.author),
                         head=dict(sha=self.head, ref=self.r['head_ref'], repo={'full_name':self.r['repository_slug']}),
                         base=dict(sha=self.r['base_sha'], ref=self.r['base_ref'], repo={'full_name':self.r['repository_slug']}))
         return dict(id=7, workflow_id=8, head_sha=self.head, repository={'full_name':self.r['repository_slug']},
@@ -100,10 +102,7 @@ class ReviewClient(Client):
             for item in checks:
                 item['app']['id'] = 123
             return {'total_count': 2, 'check_runs': checks}
-        result = super().get(path)
-        if '/pulls/' in path:
-            result.update(draft=False)
-        return result
+        return super().get(path)
 
     def graphql(self, query, variables, **bounds):
         if bounds:
@@ -387,6 +386,19 @@ class ActionTests(unittest.TestCase):
         first=self.admit()
         routed=self.route(first['journal_digest'],port,'retry_ci')
         return port,routed
+
+    def test_author_rechecked_at_retry_send_boundary(self):
+        port, routed = self.retry_intent()
+        post = self.client.post
+        def drift(path, payload, **bounds):
+            self.client.author['id'] += 1
+            return post(path, payload, **bounds)
+        self.client.post = drift
+        held = ctl.dispatch_action(self.journal, self.policy, port,
+                                   expected_digest=routed['journal_digest'], now=112)
+        self.assertEqual(held['output']['reason'], 'pr_authority_denied')
+        self.assertTrue(self.load()['state']['in_flight'])
+        self.assertEqual(self.client.posts, [])
 
     def test_revoked_during_last_read_never_posts(self):
         port,routed=self.retry_intent()

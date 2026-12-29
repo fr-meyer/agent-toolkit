@@ -26,7 +26,7 @@ def _epoch(value):
         raise contract.ContractError('invalid_creation_time')
 
 
-def build_bundle(event, kind, policy, client, *, run_id, now):
+def build_bundle(event, kind, policy, client, *, run_id, now, for_execution=False):
     controller.require(policy.get('enabled') is True, 'policy_not_enabled')
     slug = policy.get('repository_slug')
     controller.require(type(slug) is str and event.get('repository', {}).get('full_name', '').casefold() == slug, 'repository_mismatch')
@@ -72,6 +72,9 @@ def build_bundle(event, kind, policy, client, *, run_id, now):
         'head_ref': head.get('ref'), 'head_sha': head.get('sha'), 'task': task,
         'allowed_paths': policy.get('allowed_paths'), 'issued_at': issued,
         'expires_at': issued + policy['budget']['max_seconds'], 'policy_mode': 'standalone', 'budget': policy['budget']}
+    if for_execution:
+        from pullfrog_standalone_actions import mutation_author_digest
+        request['pr_authority_digest'] = mutation_author_digest(slug, pr)
     contract.validate_request(request, now=now)
     protected = policy.get('protected_refs', [])
     controller.require(type(protected) is list and base.get('ref') in protected
@@ -95,7 +98,7 @@ def admit_authenticated_delivery(delivery, *, ingress, runtime, client, policy):
     """
     trusted = ingress.authenticate(delivery)
     bundle = build_bundle(trusted['event'], trusted['kind'], policy, client,
-                          run_id=trusted['run_id'], now=runtime.now())
+                          run_id=trusted['run_id'], now=runtime.now(), for_execution=True)
     controller.require(contract.digest(bundle['request']) == contract.digest(runtime.request),
                        'ingress_request_drift')
     return runtime.admit(bundle['event'])

@@ -9,10 +9,9 @@ repository:
 status:
   phase: implementation
   blocker_summary:
-    - PR #95 remains open and fail-closed at hosted head 5363904f2b0d1313084c2a76943ad24cf6f9eaa8 against base dev at 75418a1557b501b82c1ec0f7ee901a8dccaaacb7. Pullfrog produced complete exact-head review 5692731389 with two findings: the fallback credential route was broader than documented and failed-job reruns could exceed the one-attempt limit. Both findings are repaired locally and require guarded publication plus fresh exact-head review.
-    - The bounded Sol-to-Astra Pullfrog review fallback and composite pullfrog-review-gate remain unpublished and inactive. The local repair adds one scoped Pullfrog App review lease with required revocation, blocks provider execution after github.run_attempt=1, and preserves finalizer-only rerun recovery; hosted pilot, consumer integration, and required-check migration remain separate gates.
-    - Serving-ref activation, publisher-token provisioning, independent hosted Speculoos evidence, and the first hosted write pilot remain separately gated.
-    - Pullfrog provider push, approval, native repository-wide auto-merge, CI autofix, release, deployment, branch deletion, credentials, billing, and hosted settings remain disabled or separately gated. A repository-owned exact-head gate may auto-merge eligible feature PRs into any valid base except `main` or `master`.
+    - The signed Speculoos shadow workflow does not replace the manifest-based publication check.
+    - Review publication, hosted worker custody, cost limits and independent reconciliation require separate evidence.
+    - Stable promotion and production deployment each require owner authority and verification of the reviewed revision.
 publication_policy:
   repository_visibility: shared-repository
   intended_public_visibility: public
@@ -39,9 +38,9 @@ review_policy:
       shell: restricted
       approval: disabled
       remediation: native_fix_review_local_candidate_only
-      review_model_fallback: sol_to_astra_source_prepared_not_published_or_activated
+      review_model_fallback: separate_activation_required
       ci_autofix: disabled
-      auto_merge: pullfrog-native-disabled; repository-owned-non-main-master
+      auto_merge: disabled
   speculoos_evidence:
     policy: required
     evidence_source: independent exact-head hosted policy check
@@ -73,14 +72,14 @@ surfaces:
     authority: canonical
   github_pull_request:
     enabled: true
-    status: open-exact-head-review-findings-repaired-locally
+    status: merged-historical
     number: 95
     base_branch: dev
     default_branch: main
     head_branch: feat/pullfrog-write-capable-loop
-    head_sha: 5363904f2b0d1313084c2a76943ad24cf6f9eaa8
-    head_sha_source: Exact hosted PR #95 identity reviewed in Pullfrog review 5692731389 before this local repair; re-read GitHub before publication, pilot, required-check changes, or merge
-    merge_commit: null
+    head_sha: ca41d2890df2c53433c19efa3d3f7f249640ef7e
+    head_sha_source: Second parent of the recorded PR 95 merge into dev.
+    merge_commit: a180fab0604a21187fc680bac63a19be50c53b37
 gates:
   before_publish:
     - human-approval
@@ -96,5 +95,5 @@ gates:
     - hosted-review-fallback-pilot-separate-approval
     - composite-review-gate-consumers-validated
     - required-check-migration-separate-approval
-current_task: standalone-pr-automation-20261117
-current_task_metadata: .speculoos/tasks/standalone-pr-automation-20261117.yaml
+current_task: reconcile-dev-main-20261229
+current_task_metadata: .speculoos/tasks/reconcile-dev-main-20261229.yaml

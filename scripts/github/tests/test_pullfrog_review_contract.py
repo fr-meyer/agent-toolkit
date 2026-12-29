@@ -12,6 +12,8 @@ SPEC.loader.exec_module(MODULE)
 REPOSITORY = "fr-meyer/agent-toolkit"
 BASE_SHA = "1" * 40
 HEAD_SHA = "2" * 40
+POLICY = MODULE.trusted_author_policy.load_policy(REPOSITORY)
+POLICY_DIGEST = MODULE.trusted_author_policy.policy_digest(POLICY)
 MARKER_BODY = (
     "> ✅ No new issues found.\n"
     "<!-- PULLFROG_DIVIDER_DO_NOT_REMOVE_PLZ -->\n"
@@ -29,6 +31,11 @@ def identity():
         "head_sha": HEAD_SHA,
         "head_repository_slug": REPOSITORY,
         "base_repository_slug": REPOSITORY,
+        "author_login": "fr-meyer",
+        "author_account_id": 26621962,
+        "author_type": "User",
+        "trusted_author_policy_schema": POLICY["schema"],
+        "trusted_author_policy_digest": POLICY_DIGEST,
     }
 
 
@@ -106,6 +113,30 @@ class PullfrogReviewContractTests(unittest.TestCase):
             ),
         )
 
+    def test_fork_review_evidence_is_valid_but_gate_publication_is_not(self):
+        fixture = snapshot()
+        for key in ("expected_identity", "observed_identity"):
+            fixture[key]["head_repository_slug"] = "external/agent-toolkit"
+        receipt = MODULE.evaluate_contract(fixture)
+        self.assertEqual(receipt["status"], "clean")
+        self.assertEqual(receipt["blockers"], [])
+        self.assertEqual(receipt["gate"]["external_id"], "")
+        selected = MODULE.select_gate([], fixture["observed_identity"], [receipt])
+        self.assertEqual(selected["status"], "missing")
+        self.assertEqual(selected["expected_external_ids"], [])
+
+    def test_review_identity_requires_governed_dev_or_main_base(self):
+        for base_ref in ("staging", "master"):
+            with self.subTest(base_ref=base_ref):
+                fixture = snapshot()
+                for key in ("expected_identity", "observed_identity"):
+                    fixture[key]["base_ref"] = base_ref
+                receipt = MODULE.evaluate_contract(fixture)
+                self.assertEqual(receipt["status"], "incomplete")
+                self.assertIn(
+                    "invalid_expected_review_identity", receipt["blockers"]
+                )
+
     def test_empty_or_markerless_review_is_never_complete(self):
         for body in ("", "No new issues found"):
             with self.subTest(body=body):
@@ -138,6 +169,78 @@ class PullfrogReviewContractTests(unittest.TestCase):
         self.assertEqual(receipt["blockers"], [])
         self.assertEqual(receipt["review"]["finding_count"], 1)
         self.assertEqual(receipt["gate"]["conclusion"], "failure")
+        historical = receipt["review"]["findings"][0]
+        self.assertNotIn("side", historical)
+        self.assertEqual(
+            historical["id"],
+            "finding-" + MODULE._digest({
+                "path": "scripts/example.py", "line": 12,
+                "body_digest": MODULE._digest("fix the exact-head comparison."),
+            }),
+        )
+
+    def test_opposite_diff_sides_produce_distinct_finding_ids_and_gate_evidence(self):
+        fixture = snapshot()
+        fixture["reviews"] = [review(body=MARKER_BODY.replace("No new issues found", "One issue"))]
+        left = {
+            "id": 701, "pull_request_review_id": 601, "commit_id": HEAD_SHA,
+            "path": "scripts/example.py", "line": 12, "side": "LEFT",
+            "body": "Check the default.", "user": {"login": "pullfrog[bot]"},
+        }
+        right = {**left, "id": 702, "side": "RIGHT"}
+
+        def evaluate(*comments):
+            fixture["review_comments"] = list(comments)
+            return MODULE.evaluate_contract(fixture, MODULE.REVIEW_ONLY_EVIDENCE_PROFILE)
+
+        before, after = evaluate(left), evaluate(right)
+        self.assertNotEqual(before["review"]["output_digest"], after["review"]["output_digest"])
+        self.assertNotEqual(before["gate"]["external_id"], after["gate"]["external_id"])
+        paired = evaluate(left, right)
+        self.assertEqual(paired, evaluate(right, left))
+        self.assertEqual(paired["status"], "findings")
+        findings = paired["review"]["findings"]
+        self.assertEqual({item["side"] for item in findings}, {"LEFT", "RIGHT"})
+        self.assertEqual(len({item["id"] for item in findings}), 2)
+
+    def test_deleted_line_readback_uses_original_line_without_inventing_an_anchor(self):
+        fixture = snapshot()
+        fixture["reviews"] = [review(body=MARKER_BODY.replace("No new issues found", "One issue"))]
+        deleted = {
+            "id": 701, "pull_request_review_id": 601, "commit_id": HEAD_SHA,
+            "path": "deleted.py", "line": None, "original_line": 24,
+            "subject_type": "line", "side": "LEFT",
+            "body": "Check this change.", "user": {"login": "pullfrog[bot]"},
+        }
+
+        def evaluate(**fields):
+            fixture["review_comments"] = [{**deleted, **fields}]
+            return MODULE.evaluate_contract(fixture, MODULE.REVIEW_ONLY_EVIDENCE_PROFILE)
+
+        result = evaluate()
+        self.assertEqual(result["status"], "findings")
+        self.assertEqual(result["review"]["findings"][0]["line"], 24)
+        self.assertEqual(result, evaluate(line=24))
+        for fields in ({"original_line": None}, {"original_line": False}, {"line": 0},
+                       {"line": "24"}, {"line": False}, {"line": -1}):
+            with self.subTest(fields=fields):
+                blocked = evaluate(**fields)
+                self.assertIn("invalid_pullfrog_review_comment", blocked["blockers"])
+                self.assertEqual(blocked["gate"]["conclusion"], "failure")
+
+    def test_invalid_explicit_comment_side_blocks_the_review(self):
+        for side in (None, "", "left", "RIGHT ", ["LEFT"]):
+            with self.subTest(side=side):
+                fixture = snapshot()
+                fixture["review_comments"] = [{
+                    "id": 701, "pull_request_review_id": 601, "commit_id": HEAD_SHA,
+                    "path": "deleted.py", "line": 1, "side": side,
+                    "body": "Check this change.", "user": {"login": "pullfrog[bot]"},
+                }]
+                receipt = MODULE.evaluate_contract(fixture, MODULE.REVIEW_ONLY_EVIDENCE_PROFILE)
+                self.assertEqual(receipt["status"], "incomplete")
+                self.assertIn("invalid_pullfrog_review_comment", receipt["blockers"])
+                self.assertEqual(receipt["gate"]["conclusion"], "failure")
 
     def test_unresolved_pullfrog_thread_blocks_clean_verdict(self):
         fixture = snapshot()
@@ -215,10 +318,37 @@ class PullfrogReviewContractTests(unittest.TestCase):
         fixture["review_threads"] = [thread(resolved=False, author="human-reviewer")]
         self.assertEqual(MODULE.evaluate_contract(fixture)["status"], "clean")
 
+    def test_missing_complete_identity_fields_fail_closed(self):
+        for field in (
+            "base_repository_slug",
+            "author_login",
+            "author_account_id",
+            "author_type",
+            "trusted_author_policy_schema",
+            "trusted_author_policy_digest",
+        ):
+            with self.subTest(field=field):
+                fixture = snapshot()
+                fixture["expected_identity"].pop(field)
+                fixture["observed_identity"].pop(field)
+                receipt = MODULE.evaluate_contract(fixture)
+                self.assertEqual(receipt["status"], "incomplete")
+                self.assertIn("invalid_expected_review_identity", receipt["blockers"])
+                self.assertIn("invalid_observed_review_identity", receipt["blockers"])
+
     def test_identity_actor_check_app_suite_and_head_drift_fail_closed(self):
         mutations = []
         changed = snapshot()
         changed["observed_identity"]["base_sha"] = "3" * 40
+        mutations.append((changed, "review_identity_drift"))
+        changed = snapshot()
+        changed["observed_identity"]["author_login"] = "other-user"
+        mutations.append((changed, "review_identity_drift"))
+        changed = snapshot()
+        changed["observed_identity"]["author_account_id"] = 285669409
+        mutations.append((changed, "review_identity_drift"))
+        changed = snapshot()
+        changed["observed_identity"]["trusted_author_policy_digest"] = "9" * 64
         mutations.append((changed, "review_identity_drift"))
         changed = snapshot()
         changed["reviews"][0]["user"]["login"] = "attacker"
@@ -266,6 +396,17 @@ class PullfrogReviewContractTests(unittest.TestCase):
         selected = MODULE.select_gate(runs, drift, [contract])
         self.assertEqual(selected["status"], "missing")
         self.assertTrue(selected["external_id_mismatch"])
+        for field, value in (
+            ("author_account_id", 285669409),
+            ("author_login", "other-user"),
+            ("trusted_author_policy_digest", "9" * 64),
+        ):
+            with self.subTest(field=field):
+                drift = copy.deepcopy(expected)
+                drift[field] = value
+                selected = MODULE.select_gate(runs, drift, [contract])
+                self.assertEqual(selected["status"], "missing")
+                self.assertTrue(selected["external_id_mismatch"])
 
     def test_gate_is_invalidated_by_newer_same_head_check_evidence(self):
         contract = MODULE.evaluate_contract(snapshot())
