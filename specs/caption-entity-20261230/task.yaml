@@ -1,0 +1,20 @@
+id: caption-entity-20261230
+title: Preserve escaped angle brackets in WebVTT cue text
+branch: fix/caption-entity-20261230
+owner: fr-meyer
+base_branch: dev
+base_sha: c4f59af052e2298055a8f9e3781d28475eca3371
+status: preparing_publication
+scope:
+  - skills/youtube-transcript-archive/scripts/archive_youtube_transcript.py
+  - skills/youtube-transcript-archive/tests/test_archive_youtube_transcript.py
+  - specs/caption-entity-20261230/commit-message.txt
+  - specs/caption-entity-20261230/pr-body.md
+  - specs/caption-entity-20261230/task.yaml
+delivery_policy:
+  mode: stop_after_review
+  reason: A separate owner decision is required for integration.
+validation:
+  - Run the archive suite covering literal entity names and genuine whitespace.
+  - Require equivalent Linux and native Windows results.
+private_data_scan: required

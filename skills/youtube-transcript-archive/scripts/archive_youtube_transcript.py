@@ -402,7 +402,7 @@ def select_caption_vtt(
 
 
 def clean_text(text: str) -> str:
-    """Decode caption entities once and normalize whitespace."""
+    """Strip WebVTT markup, then decode entities once and normalize whitespace."""
     text = html.unescape(text)
     text = TAG_RE.sub("", text)
     text = WS_RE.sub(" ", text).strip()

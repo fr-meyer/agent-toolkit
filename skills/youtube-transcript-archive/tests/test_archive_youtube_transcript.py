@@ -165,6 +165,35 @@ class CaptionEntityTests(unittest.TestCase):
         self.assertEqual(self.archive.clean_text("Tea &amp; coffee, literal &amp;amp;"), "Tea & coffee, literal &amp;")
 
 
+class CaptionMarkupTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.archive = load_module()
+
+    def test_preserve_encoded_angle_brackets(self) -> None:
+        raw = (
+            b"WEBVTT\n\n00:00:01.200 --> 00:00:03.800\n"
+            b"Type &lt;example&gt; here.\n"
+        )
+        expected = "Type <example> here."
+        self.assertEqual(self.archive.parse_vtt_bytes(raw), ([expected], [("00:00:01.200", expected)]))
+
+    def test_preserve_encoded_tag_only_cue(self) -> None:
+        raw = (
+            b"WEBVTT\n\n00:00:05.000 --> 00:00:06.000\n&lt;b&gt;\n\n"
+            b"00:00:06.500 --> 00:00:08.000\nNext example.\n"
+        )
+        self.assertEqual(
+            self.archive.parse_vtt_bytes(raw),
+            (["<b>", "Next example."], [("00:00:05.000", "<b>"), ("00:00:06.500", "Next example.")]),
+        )
+
+    def test_real_markup_and_nested_formatting_are_removed(self) -> None:
+        self.assertEqual(self.archive.clean_text("<v Speaker><b>Hello</b>&nbsp;<i>world</i></v>"), "Hello world")
+
+    def test_twice_escaped_brackets_are_decoded_once(self) -> None:
+        self.assertEqual(self.archive.clean_text("&amp;lt;b&amp;gt;"), "&lt;b&gt;")
+
+
 class MetadataOnlyArchiveTests(unittest.TestCase):
     def setUp(self) -> None:
         self.module = load_module()
