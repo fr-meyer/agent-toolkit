@@ -176,6 +176,15 @@ class PullfrogDestinationGuardTests(unittest.TestCase):
         self.assertTrue(
             {
                 "scripts/github/pullfrog_review_fallback.py",
+                "scripts/github/pullfrog_remediation_publisher.py",
+                "scripts/github/pullfrog_remediation_reservations.py",
+                "scripts/github/pullfrog_atomic_merge.py",
+                "scripts/github/pullfrog_speculoos_app.py",
+                "scripts/github/pullfrog_speculoos_attestation.py",
+                "scripts/github/pullfrog_speculoos_publisher.py",
+                "scripts/github/tests/test_pullfrog_remediation_publisher.py",
+                "scripts/github/tests/test_pullfrog_remediation_reservations.py",
+                "scripts/github/tests/test_pullfrog_destination_guard.py",
                 "scripts/github/pullfrog_review_contract.py",
                 "scripts/github/pullfrog_trusted_author_policy.json",
                 "scripts/github/pullfrog_trusted_author_policy.py",
