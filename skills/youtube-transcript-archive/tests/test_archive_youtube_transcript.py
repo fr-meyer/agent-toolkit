@@ -25,6 +25,43 @@ def load_module(script: Path = SCRIPT, name: str = "archive_youtube_transcript")
     return module
 
 
+class CaptionTimesTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.module = load_module()
+
+    def test_minute_second_cues(self) -> None:
+        raw = (
+            b"WEBVTT\n\n"
+            b"00:01.500 --> 00:04.200\nThe train arrives at noon.\n\n"
+            b"00:04.200 --> 00:08.000 align:start position:0%\nPlease use platform two.\n"
+        )
+        clean, timed = self.module.parse_vtt_bytes(raw)
+        self.assertEqual(clean, ["The train arrives at noon.", "Please use platform two."])
+        self.assertEqual(timed, [("00:01.500", clean[0]), ("00:04.200", clean[1])])
+
+    def test_crossing_one_hour(self) -> None:
+        raw = (
+            b"WEBVTT\n\n"
+            b"59:59.500 --> 01:00:01.000\nWe are nearly there.\n\n"
+            b"01:00:01.000 --> 01:00:03.000\nWelcome.\n"
+        )
+        clean, timed = self.module.parse_vtt_bytes(raw)
+        self.assertEqual(clean, ["We are nearly there.", "Welcome."])
+        self.assertEqual(timed, [("59:59.500", clean[0]), ("01:00:01.000", clean[1])])
+
+    def test_original_hour_format(self) -> None:
+        raw = b"WEBVTT\n\n00:01:02.300 --> 00:01:04.500\nAll aboard.\n"
+        self.assertEqual(self.module.parse_vtt_bytes(raw), (["All aboard."], [("00:01:02.300", "All aboard.")]))
+
+    def test_missing_milliseconds_is_not_a_timestamp(self) -> None:
+        raw = b"WEBVTT\n\n01:02 --> 01:04\nNot a cue.\n"
+        self.assertEqual(self.module.parse_vtt_bytes(raw), ([], []))
+
+    def test_unrelated_text_is_not_a_timestamp(self) -> None:
+        raw = b"WEBVTT\n\nExample 00:04.200 --> 00:08.000\nNot a cue.\n"
+        self.assertEqual(self.module.parse_vtt_bytes(raw), ([], []))
+
+
 class CaptionSelectionTests(unittest.TestCase):
     def setUp(self) -> None:
         self.module = load_module()

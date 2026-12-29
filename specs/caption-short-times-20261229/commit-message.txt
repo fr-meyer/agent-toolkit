@@ -1,0 +1,3 @@
+Keep WebVTT captions that use minute and second timestamps
+
+Task caption-short-times-20261229. Feature PRs target `dev`. Release/promotion PRs target `main`.

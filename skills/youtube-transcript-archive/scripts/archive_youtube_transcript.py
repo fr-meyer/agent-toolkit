@@ -22,7 +22,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 import youtube_metadata_storage as metadata_storage
 
-TIMESTAMP_RE = re.compile(r"^(?P<start>\d{2}:\d{2}:\d{2}\.\d{3})\s+-->\s+(?P<end>\d{2}:\d{2}:\d{2}\.\d{3})")
+TIMESTAMP_RE = re.compile(r"^(?P<start>(?:\d{2}:)?\d{2}:\d{2}\.\d{3})\s+-->\s+(?P<end>(?:\d{2}:)?\d{2}:\d{2}\.\d{3})")
 TAG_RE = re.compile(r"<[^>]+>")
 WS_RE = re.compile(r"\s+")
 VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -410,6 +410,7 @@ def clean_text(text: str) -> str:
 
 
 def parse_vtt_bytes(raw_vtt: bytes) -> tuple[list[str], list[tuple[str, str]]]:
+    """Return cleaned WebVTT cues and their original start timestamps, with or without hours."""
     blocks: list[tuple[str, list[str]]] = []
     current_start: str | None = None
     current_lines: list[str] = []

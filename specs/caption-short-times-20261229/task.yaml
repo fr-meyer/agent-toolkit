@@ -1,0 +1,20 @@
+id: caption-short-times-20261229
+title: Keep WebVTT captions that use minute and second timestamps
+branch: fix/caption-short-times-20261229
+owner: fr-meyer
+base_branch: dev
+base_sha: e52458fc6bd981310f2b937c4327812a80a011cc
+status: preparing_publication
+scope:
+  - skills/youtube-transcript-archive/scripts/archive_youtube_transcript.py
+  - skills/youtube-transcript-archive/tests/test_archive_youtube_transcript.py
+  - specs/caption-short-times-20261229/commit-message.txt
+  - specs/caption-short-times-20261229/pr-body.md
+  - specs/caption-short-times-20261229/task.yaml
+delivery_policy:
+  mode: stop_after_review
+  reason: A separate owner decision is required for integration.
+validation:
+  - Run the archive suite including short timestamps and an hour boundary.
+  - Require equivalent Linux and native Windows results.
+private_data_scan: required
