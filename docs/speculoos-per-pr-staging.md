@@ -36,3 +36,65 @@ evidence. An earlier eleven-check report cannot satisfy this contract.
 The existing `speculoos` check still governs publication. A signed shadow
 artifact cannot replace that check, publish an App-authenticated check or
 authorize a merge.
+
+## Publishing an independent check
+
+`scripts/github/pullfrog_speculoos_publisher.py` is a trusted-host library.
+It has no automatic trigger or credential setup. Run it only from reviewed
+code outside the candidate workspace. The sole permitted write is one
+`POST /repos/fr-meyer/agent-toolkit/check-runs` for `speculoos-exact-head`.
+The legacy `speculoos` requirement stays in force.
+
+The operator supplies a short-lived `Approval` independently of the artifact.
+Pin the operator, App, installation and repository IDs, PR, head SHA, current
+`dev` and `main` SHAs, run ID, attempt, artifact ID and expiry in Unix seconds.
+On a trusted host, provision one persistent private SQLite file with
+`initialize_ledger(absolute_path)`. All workers for that App and repository
+must share the same local ledger. Keep it outside the checkout and preserve
+it across restarts. Never recreate it to clear an ambiguous attempt.
+
+Call `publish_check(reader, download, writer, approval=approval, ledger=path)`
+with three trusted ports.
+
+- `reader.get(path)` returns fresh GitHub JSON. The reader needs access to the
+  repository, refs, PR, Actions evidence and checks. `download(artifact_id)`
+  returns the original bounded ZIP. Enforce timeouts, restrict redirects and
+  strip authorization before redirecting. The host's independent
+  `gh attestation verify` must be available.
+- `writer.installation_context()` obtains current authenticated facts without
+  reading the approval. It returns only `operator_id`, `app_id`, `installation_id`,
+  `active`, `repository_ids`, `permissions` and `expires_at` in Unix seconds.
+  Require one repository, checks write and at most the implicit metadata read.
+- `writer.create_check_run(path, payload, context=...)` must bind the same
+  active installation and authorization through transmission. Return the
+  created check object. Disable redirects and automatic retries.
+
+The publisher verifies signed evidence, records a single attempt per App,
+repository and head, then rechecks the signature, check history, refs and
+revision before sending. It requires fresh signed readback even after a
+successful response. A timeout can reconcile to one matching check. Missing,
+ambiguous or changed evidence blocks confirmation. A crash after reservation
+can consume the attempt without a write. Investigate independently and never
+retry the POST. GitHub cannot atomically compare both refs during check
+creation, so consumers must reverify the live revision before using evidence.
+A verified receipt grants no merge authority.
+
+### Opt-in GitHub.com App transport
+
+A trusted host can call `pullfrog_speculoos_app.publish_with_app(reader,
+download, approval=approval, ledger=path, app_jwt=sign, current_grant=grant)`.
+Use a dedicated private GitHub App installed on selected repositories with
+only checks write and implicit metadata read. Verify private registration
+during provisioning. Keep the App key outside this code. The host's `sign()`
+returns a fresh signed App JWT. Its independent `grant()` must authenticate
+the operator and fetch the exact current, expiring `Approval` each time,
+failing closed on revocation. Never echo a request parameter as a grant.
+
+The client verifies the App and active installation, requests a checks-only
+token scoped to the approved repository ID and verifies effective repository
+access and expiry with GitHub. It checks the grant again after connecting
+and before transmission. Requests use direct TLS without redirects or
+automatic retries. On exit it revokes the installation token. An unconfirmed
+revocation requires operator investigation even if the check exists. If the
+mint response is lost or the process dies, an issued token may remain valid
+until GitHub expires it. Never log HTTP headers, bodies or exception locals.

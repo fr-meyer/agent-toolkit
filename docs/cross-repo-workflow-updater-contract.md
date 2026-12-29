@@ -132,6 +132,26 @@ For each consumer in the manifest:
 3. keep bindings whose `starterTemplate` is in the effective changed-template set
 4. if no bindings remain, mark the consumer as `not_impacted`
 
+### Manual comparisons of customized files
+
+Use `"divergencePolicy": "review-only"` for every binding of a repository
+that owns its workflow customizations. These entries stay dormant on push and
+on unfiltered dispatch. Set both the consumer and starter template filters
+and enable `manual_review_on_divergence` to request a report. Preview first
+with `dry_run=true`. A successful preview reports `would_open_manual_review_pr`.
+
+An existing divergent workflow permits one new Markdown report under
+`docs/shared-workflow-reviews/`. This policy suppresses normalization patches
+and PR comments even if the caller requests them. Missing files, historical
+matches and current matches never permit a workflow edit. With no divergent
+files left, the result is `review_only_skipped`.
+
+Local `--execute` creates a commit for inspection. Publication requires
+`--create-pr`, an authenticated GitHub CLI, the registered HTTPS clone URL
+and an unused branch. It opens a discussion PR targeting `dev`. Check the
+receipt's PR URL, author, branch, commit and changed files on GitHub. Reviewers
+may close this PR without merging. Normal consumer CI can run when a PR opens.
+
 ### Phase 4. Resolve target branch
 
 The registry must explicitly set `baseBranch` to `dev` for every consumer.

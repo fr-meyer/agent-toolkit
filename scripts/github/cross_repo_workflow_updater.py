@@ -53,7 +53,7 @@ GITHUB_TOKEN_ENV_NAMES = (
     "GITHUB_APP_TOKEN",
 )
 SHA_RE = re.compile(r"^[a-f0-9]{40}$")
-USES_SHA_RE = re.compile(r"^\s*uses:\s*[^\s#]+@([a-f0-9]{40})\s*$", re.MULTILINE)
+USES_SHA_RE = re.compile(r"^[ \t]*(?:-[ \t]+)?uses:[ \t]*[^\s#]+@([a-f0-9]{40})[ \t]*(?:#.*)?$", re.MULTILINE)
 SHARED_REF_RE = re.compile(r"^\s*shared_repository_ref:\s*([a-f0-9]{40})\s*$", re.MULTILINE)
 
 
@@ -258,12 +258,15 @@ def load_manifest(manifest_path: Path) -> dict[str, Any]:
             if target_path.casefold() in targets:
                 raise SystemExit(f"Consumer {repo} has duplicate workflow target: {target_path}")
             targets.add(target_path.casefold())
-            if divergence_policy != "exact":
+            if divergence_policy not in {"exact", "review-only"}:
                 raise SystemExit(
-                    f"Consumer {repo} binding {target_path} must use divergencePolicy='exact' in V1."
+                    f"Consumer {repo} binding {target_path} must use divergencePolicy='exact' or 'review-only'."
                 )
+            binding["divergencePolicy"] = divergence_policy
             binding["starterTemplate"] = starter_template
             binding["targetPath"] = target_path
+        if len({binding["divergencePolicy"] for binding in bindings}) > 1:
+            raise SystemExit(f"Consumer {repo} cannot mix review-only and exact bindings.")
     return data
 
 
@@ -530,10 +533,15 @@ def collect_binding_diff_facts(repo_root: Path, local_repo: Path, binding: Bindi
     target_text = (local_repo / binding.target_path).read_text(encoding="utf-8")
     facts: list[str] = []
 
-    if binding.current_pinned_refs or binding.candidate_pinned_refs:
+    if binding.current_pinned_refs != binding.candidate_pinned_refs:
         facts.append(
-            f"Pinned reusable-workflow refs differ: current={binding.current_pinned_refs or []}, candidate={binding.candidate_pinned_refs or []}."
+            f"Pinned action or workflow refs differ: current={binding.current_pinned_refs or []}, candidate={binding.candidate_pinned_refs or []}."
         )
+
+    if "uses: pullfrog/pullfrog@" in source_text:
+        for setting in ("persist-credentials: false", "push: disabled", "shell: restricted", "progress_comments: disabled"):
+            if setting in source_text and setting not in target_text:
+                facts.append(f"The starter explicitly sets `{setting}`. The current file omits this literal setting.")
 
     if "ELEVATED_GITHUB_TOKEN" in source_text and "ELEVATED_GITHUB_TOKEN" not in target_text:
         facts.append("Consumer file does not pass through `ELEVATED_GITHUB_TOKEN`, while the shared starter template does.")
@@ -585,6 +593,7 @@ def build_manual_review_report(
     source_commit: str,
     consumer: ConsumerPreview,
     diverged_bindings: list[BindingPreview],
+    review_only: bool = False,
 ) -> str:
     lines = [
         f"# Shared workflow divergence review for `{consumer.repo}`",
@@ -594,7 +603,7 @@ def build_manual_review_report(
         "",
         "## 1. Scope",
         "",
-        "Compared these registered shared starter templates against the current consumer workflow files:",
+        "The comparison covers these workflow files.",
         "",
     ]
     for binding in diverged_bindings:
@@ -606,6 +615,18 @@ def build_manual_review_report(
         for fact in collect_binding_diff_facts(repo_root, local_repo, binding):
             lines.append(f"- {fact}")
         lines.append("")
+
+    if review_only:
+        lines.extend([
+            "## 3. Decision for maintainers",
+            "",
+            "The current files differ from every revision of the listed starter paths in the selected source history.",
+            "The comparison checks literal settings. Runtime defaults and repository policy may differ.",
+            "",
+            "Which settings should this repository keep? Would any of the starter settings warrant a separate proposal?",
+            "This manual comparison leaves workflows unchanged. It does not enable automatic updates.",
+        ])
+        return "\n".join(lines) + "\n"
 
     lines.extend(
         [
@@ -624,9 +645,8 @@ def build_manual_review_report(
             "Recommendation: adjudicate manually before any normalization PR is merged.",
             "",
             "Questions to answer in review:",
-            "- Should this consumer remain on the older dynamic `shared_repository_ref` behavior, or be normalized to the current pinned shared-template model?",
-            "- Should `ELEVATED_GITHUB_TOKEN` passthrough be adopted here, or intentionally remain absent?",
-            "- Should this consumer continue forcing `auto_commit` / `auto_push`, or should it inherit the newer shared starter-template defaults?",
+            "- Which differences are intentional requirements of this repository?",
+            "- Which starter settings, if any, should be proposed in a separate change?",
             "",
             "Any proposed normalization patch in this PR is optional and should be treated as review material, not as an automatically approved overwrite.",
         ]
@@ -643,6 +663,7 @@ def write_manual_review_artifacts(
     source_commit: str,
     artifact_dir: str,
     include_normalization_patch: bool,
+    review_only: bool = False,
 ) -> tuple[list[str], str, str | None]:
     repo_name = repo_name_from_slug(consumer.repo)
     base_dir = consumer_path(local_repo, artifact_dir)
@@ -650,7 +671,11 @@ def write_manual_review_artifacts(
 
     report_rel = normalize_path(f"{artifact_dir.rstrip('/')}/{repo_name}-shared-workflow-divergence-{source_commit[:7]}.md")
     report_path = consumer_path(local_repo, report_rel)
-    report_text = build_manual_review_report(repo_root, local_repo, shared_repository, source_commit, consumer, diverged_bindings)
+    if review_only and report_path.exists():
+        raise RuntimeError("Refusing to replace an existing review report.")
+    report_text = build_manual_review_report(
+        repo_root, local_repo, shared_repository, source_commit, consumer, diverged_bindings, review_only,
+    )
     report_path.write_text(report_text, encoding="utf-8")
 
     changed_paths = [report_rel]
@@ -734,10 +759,8 @@ def build_manual_review_body(
             "- If customization is intentional, the preferred next step is to close this PR and relax or remove exact-managed treatment for these bindings rather than merging artifact-only files into the long-term branch by accident.",
             "",
             "Review focus:",
-            "- Were the current consumer workflows intentionally kept on the older `shared_repository_ref` behavior?",
-            "- Should `ELEVATED_GITHUB_TOKEN` passthrough be adopted here?",
-            "- Should the repo keep forcing `auto_commit` / `auto_push`, or move to the newer shared-template defaults?",
-            "- Should this consumer stay in exact-managed scope, or be treated as intentionally customized?",
+            "- Which settings must this repository keep?",
+            "- Which starter settings, if any, should be proposed in a separate change?",
             "",
             "This PR is for adjudication first. Any normalization patch included here is optional review material.",
         ]
@@ -779,9 +802,8 @@ def build_manual_review_comment_body(
         [
             "",
             "### Review questions",
-            "- Should this consumer remain on the older `shared_repository_ref` behavior?",
-            "- Should `ELEVATED_GITHUB_TOKEN` passthrough be adopted here?",
-            "- Should `auto_commit` / `auto_push` remain forced, or follow shared-template defaults?",
+            "- Which settings must this repository keep?",
+            "- Which starter settings, if any, should be proposed in a separate change?",
         ]
     )
 
@@ -1206,13 +1228,16 @@ def detect_existing_pr(local_repo: Path, updater_branch: str, remote: GitHubRemo
     return None, None, errors
 
 
-def create_pull_request_with_gh(local_repo: Path, base_branch: str, updater_branch: str, title: str, body: str) -> str:
+def create_pull_request_with_gh(
+    local_repo: Path, base_branch: str, updater_branch: str, title: str, body: str, *, repo: str = "",
+) -> str:
     with tempfile.NamedTemporaryFile("w", encoding="utf-8", delete=False) as handle:
         handle.write(body)
         body_path = handle.name
     try:
         url = run_command(
-            ["gh", "pr", "create", "--base", base_branch, "--head", updater_branch, "--title", title, "--body-file", body_path],
+            ["gh", "pr", "create", "--base", base_branch, "--head", updater_branch, "--title", title,
+             "--body-file", body_path, *(["--repo", repo] if repo else [])],
             cwd=local_repo,
         )
         return url.strip()
@@ -1319,7 +1344,18 @@ def create_pull_request_with_graphql(
     return str(url)
 
 
-def create_pull_request(local_repo: Path, base_branch: str, updater_branch: str, title: str, body: str) -> tuple[str, str]:
+def create_pull_request(
+    local_repo: Path, base_branch: str, updater_branch: str, title: str, body: str, *, review_repo: str = "",
+) -> tuple[str, str]:
+    if review_repo:
+        if not command_exists("gh"):
+            raise RuntimeError("Review-only publication requires the GitHub CLI.")
+        if run_command(["git", "config", "--get", "remote.origin.url"], cwd=local_repo) != f"https://github.com/{review_repo}.git":
+            raise RuntimeError("Review-only publication requires the registered HTTPS origin.")
+        # An empty lease requires branch absence, even if another run just created it.
+        lease = f"--force-with-lease=refs/heads/{updater_branch}:"
+        run_command(["git", "push", lease, "--set-upstream", "origin", updater_branch], cwd=local_repo)
+        return create_pull_request_with_gh(local_repo, base_branch, updater_branch, title, body, repo=review_repo), "gh"
     fetch_remote_updater_branch_for_lease(local_repo, updater_branch)
     run_command(["git", "push", "--force-with-lease", "--set-upstream", "origin", updater_branch], cwd=local_repo)
     remote = resolve_github_remote(local_repo)
@@ -1376,13 +1412,14 @@ def open_manual_review_pr(
     dry_run: bool,
     execute: bool,
     create_pr: bool,
+    review_only: bool = False,
 ) -> ConsumerPreview:
     base_preview = ConsumerPreview(
         repo=repo_slug,
         resolved_base_branch=base_branch,
         status="manual_review_required",
         message=(
-            f"Found {len(diverged_bindings)} diverged exact-managed binding(s). "
+            f"Found {len(diverged_bindings)} diverged binding(s). "
             "No normal update PR will be created until the divergence is reviewed."
         ),
         bindings=previews,
@@ -1393,7 +1430,7 @@ def open_manual_review_pr(
     if dry_run or not execute:
         base_preview.status = "would_open_manual_review_pr"
         base_preview.message = (
-            f"Found {len(diverged_bindings)} diverged exact-managed binding(s). "
+            f"Found {len(diverged_bindings)} diverged binding(s). "
             "A manual-review PR would be opened instead of a normal sync PR."
         )
         return base_preview
@@ -1411,7 +1448,10 @@ def open_manual_review_pr(
             source_commit=source_commit,
             artifact_dir=manual_review_artifact_dir,
             include_normalization_patch=include_normalization_patch,
+            review_only=review_only,
         )
+        if review_only and run_command(["git", "diff", "--cached", "--name-status"], cwd=local_repo) != f"A\t{report_rel}":
+            raise RuntimeError("Review-only mode may add exactly one new report.")
         if not changed_paths or not run_command(["git", "diff", "--cached", "--name-only"], cwd=local_repo, check=False).strip():
             base_preview.status = "manual_review_required"
             base_preview.message = "Manual-review artifacts produced no staged diff."
@@ -1442,9 +1482,19 @@ def open_manual_review_pr(
             return preview_for_pr
 
         pr_title = build_manual_review_title(shared_repository, source_commit)
-        pr_body = build_manual_review_body(shared_repository, source_commit, preview_for_pr)
+        if review_only:
+            pr_title = f"docs(ci): review {', '.join(Path(b.target_path).name for b in diverged_bindings)} against {shared_repository}"
+            pr_body = (
+                "This discussion PR adds one comparison report. The existing workflows and their triggers remain unchanged. "
+                "Please close it after review unless the report belongs in this repository.\n\n"
+                + consumer_path(local_repo, report_rel).read_text(encoding="utf-8")
+            )
+        else:
+            pr_body = build_manual_review_body(shared_repository, source_commit, preview_for_pr)
         failure_phase = "pr"
-        pr_url, pr_provider = create_pull_request(local_repo, base_branch, updater_branch, pr_title, pr_body)
+        pr_url, pr_provider = create_pull_request(
+            local_repo, base_branch, updater_branch, pr_title, pr_body, review_repo=repo_slug if review_only else "",
+        )
         preview_for_pr.status = "manual_review_pr_opened"
         preview_for_pr.message = "Opened a manual-review PR for shared-workflow divergence."
         preview_for_pr.pull_request_url = pr_url
@@ -1576,6 +1626,16 @@ def evaluate_consumer(
     diverged_bindings = [item for item in previews if item.status == "diverged"]
     updater_branch = f"{branch_prefix}{source_commit[:7]}"
 
+    review_only = impacted_bindings_raw[0]["divergencePolicy"] == "review-only"
+    if review_only:
+        # Even a matching historical version or deletion since preview must never produce a workflow diff.
+        if not diverged_bindings:
+            return ConsumerPreview(repo_slug, base_branch, "review_only_skipped",
+                                   "No divergent file to review. Workflow changes are disabled.", previews)
+        manual_review_delivery = "commit-artifacts"
+        manual_review_artifact_dir = "docs/shared-workflow-reviews"
+        include_normalization_patch = False
+
     if diverged_bindings and not manual_review_on_divergence:
         return ConsumerPreview(
             repo=repo_slug,
@@ -1608,6 +1668,7 @@ def evaluate_consumer(
             dry_run=dry_run,
             execute=execute,
             create_pr=create_pr,
+            review_only=review_only,
         )
 
     if diverged_bindings and not candidate_bindings:
@@ -1957,6 +2018,10 @@ def main() -> int:
         repo_slug = str(consumer.get("repo") or "").strip()
         if consumer_filter and repo_slug not in consumer_filter:
             continue
+        # Review-only registrations are dormant on push and on unscoped manual runs.
+        if any(binding["divergencePolicy"] == "review-only" for binding in consumer["managedBindings"]):
+            if not consumer_filter or not args.starter_template_filter:
+                continue
         previews.append(
             evaluate_consumer(
                 repo_root=repo_root,

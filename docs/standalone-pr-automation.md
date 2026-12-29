@@ -320,3 +320,12 @@ encoding, and Node independently rejects unsafe parsed numbers before SDK
 invocation. Outcome/receipt serialization applies the same safe-integer check.
 Evidence is never silently stringified, rounded or rebound to a different digest.
 This tightens wire validation without repurposing v1 recommendation semantics.
+
+## Operator choices for local pilots
+
+A host can exercise the [offline proposal adapter](standalone-runtime-worker-lane-c.md#local-offline-coding-pilot)
+without a subscription or provider connection. Its output is a proposal only.
+The [SQLite reservation port](standalone-sqlite-lane-a.md#local-effect-reservations-and-recovery)
+supports process restart, persistent cancellation and outcome reconciliation
+within one trusted local journal. Neither component can attest its own hosted
+authority. A live subscription job still needs the independent controls above.
