@@ -58,9 +58,9 @@ class RegisteredCaptionTests(unittest.TestCase):
         )
 
     def pilot(self, *, registration=None, manifest=None, prior=False, preexisting=False, advance=False,
-              cloud_suffix=None, merge=True):
+              cloud_suffix=None, merge=True, cloud_setup="cloud-caption-registration"):
         cloud = cloud_suffix is not None
-        self.setup = "cloud-caption-registration" if cloud else SETUP
+        self.setup = cloud_setup if cloud else SETUP
         self.registry = ".speculoos/registered-cloud-caption.json" if cloud else REGISTRY
         self.task_id = f"caption-entity-{cloud_suffix}" if cloud else TASK
         self.branch = "fix/" + self.task_id
@@ -160,6 +160,14 @@ class RegisteredCaptionTests(unittest.TestCase):
                 self.write(PARSER, "# repaired parser\n")
                 self.head = self.commit()
                 self.assertEqual(self.report()["status"], "ok")
+
+    def test_event_scope_registration_stays_bound_to_reviewed_setup(self):
+        self.pilot(cloud_suffix="20261230", prior=True, cloud_setup="cloud-review-event-scope")
+        self.assertEqual(self.report()["status"], "ok")
+        self.blocked(task="cloud-caption-registration")
+        self.blocked(expected_author_id="26621963")
+        self.pilot(cloud_suffix="20261230", prior=True, cloud_setup="unregistered-setup")
+        self.blocked()
 
     def test_cloud_requires_registered_owner_repository_and_explicit_hold(self):
         self.pilot(cloud_suffix="20261229")

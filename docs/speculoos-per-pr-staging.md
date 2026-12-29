@@ -36,12 +36,14 @@ and requires `stop_after_review`. A failed registration stops validation.
 ## Registered caption entity tasks
 
 The owner can propose a new caption entity task through a reviewed setup PR
-into `dev`. The setup selects `cloud-caption-registration` in the manifest
-and adds or replaces `.speculoos/registered-cloud-caption.json`. The file
+into `dev`. The setup selects `cloud-caption-registration` or
+`cloud-review-event-scope` in the manifest and adds or replaces `.speculoos/registered-cloud-caption.json`. The file
 names one exact `task`, its `branch` and the full `parent` commit of `dev`
 before the merge. The first task is `caption-entity-20261229` on
 `fix/caption-entity-20261229`. Future registrations use the same prefix
-and an eight-digit date suffix. A branch name alone grants no access.
+and an eight-digit date suffix. The event routing setup replaces that
+registration with `caption-entity-20261230` to check literal angle brackets.
+A branch name alone grants no access.
 
 The setup must merge with two parents. The second parent must descend from
 the first and have the same tree as the merge. Each registration expires
@@ -71,8 +73,19 @@ The restricted signing workflow is separate.
 
 The owner-only Actions event policy covers only
 `.github/workflows/speculoos-trusted-canary.yml` on `pull_request_target`.
-The workflow accepts only a same-repository `test/speculoos-shadow-*` branch
-targeting `dev`. It checks its own workflow ref and SHA against the public
+Open a shadow PR from a same-repository `test/speculoos-shadow-*` branch
+into `dev`. Choose a task ID beginning with `speculoos-shadow-` and add
+`specs/<task-id>/task.yaml` with the matching ID. Keep `pr-body.md` and
+`commit-message.txt` in that directory. PR #108 uses
+`specs/speculoos-shadow-canary-20261106/task.yaml`.
+
+The event filter selects changes to `specs/speculoos-shadow-*/task.yaml`.
+An ordinary caption repair falls outside this filter. A matching path
+alone grants no authority. The validator job still checks the repository
+and branch, and the signing and verification code requires a shadow task ID.
+An absent canary run supplies no signed evidence.
+
+The workflow checks its own ref and SHA against the public
 remote's current symbolic HEAD on `main` before loading the trusted validator.
 It fetches PR and base Git objects into a separate bare repository. No step
 executes a script from the PR or installs its dependencies.

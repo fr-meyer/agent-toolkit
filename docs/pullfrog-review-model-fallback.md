@@ -287,3 +287,17 @@ python3 -I scripts/github/tests/test_pullfrog_review_fallback.py -v
 python3 -I scripts/github/tests/test_pullfrog_review_fallback_workflow_policy.py -v
 scripts/github/validate_pullfrog_workflow.sh
 ```
+
+## Late native events
+
+The primary review and approval events can arrive at different times. Both can
+select the same revision before a merge. The gate publisher reads the PR again
+just before writing the native result. When the PR has closed or the target
+revision has changed, an obsolete native verdict produces a skipped receipt.
+It does not post a failed replacement check or trigger the controller.
+A skipped receipt supplies no evidence for a new revision.
+
+A live failure still blocks the gate. An inconsistent repository, author or
+policy identity stops publication. A stale fallback activation stops the job
+before the provider can start. These checks cannot make GitHub's separate PR
+read and check write atomic.
