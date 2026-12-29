@@ -66,6 +66,8 @@ class BindingPreview:
     matched_template_commit: str | None = None
     current_pinned_refs: list[str] | None = None
     candidate_pinned_refs: list[str] | None = None
+    # Internal render input only. Never include workflow text in the JSON receipt.
+    source_text: str = ""
 
 
 @dataclass
@@ -98,24 +100,32 @@ class GitHubRemote:
 
 
 class StarterTemplateHistory:
-    def __init__(self, repo_root: Path):
+    def __init__(self, repo_root: Path, source_commit: str):
+        self.source_commit = source_commit
         self.repo_root = repo_root
         self._commits_cache: dict[str, list[str]] = {}
-        self._text_cache: dict[tuple[str, str], str] = {}
+        self._text_cache: dict[tuple[str, str], str | None] = {}
 
     def commits_for_path(self, rel_path: str) -> list[str]:
         rel_path = rel_path.strip()
         if rel_path not in self._commits_cache:
-            out = run_git(self.repo_root, ["log", "--format=%H", "--", rel_path])
+            out = run_git(self.repo_root, ["log", "--format=%H", self.source_commit, "--", rel_path])
             commits = [line.strip() for line in out.splitlines() if line.strip()]
             self._commits_cache[rel_path] = commits
         return self._commits_cache[rel_path]
 
-    def read_text_at_commit(self, commit: str, rel_path: str) -> str:
+    def read_text_at_commit(self, commit: str, rel_path: str) -> str | None:
         key = (commit, rel_path)
         if key not in self._text_cache:
-            text = run_git(self.repo_root, ["show", f"{commit}:{rel_path}"])
-            self._text_cache[key] = text
+            # run_git strips whitespace and performs universal-newline conversion.
+            # Both would turn a customized file into a false match for exact mode.
+            entry = run_command(["git", "ls-tree", commit, "--", rel_path], cwd=self.repo_root)
+            if entry.startswith(("100644 blob ", "100755 blob ")):
+                blob = subprocess.check_output(["git", "cat-file", "blob", f"{commit}:{rel_path}"], cwd=self.repo_root)
+                self._text_cache[key] = blob.decode("utf-8")
+            else:
+                # A deletion in the template history has no blob to compare.
+                self._text_cache[key] = None
         return self._text_cache[key]
 
     def find_matching_commit(self, rel_path: str, candidate_text: str) -> str | None:
@@ -132,6 +142,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--source-commit", required=True, type=str)
     parser.add_argument("--previous-source-commit", default="", type=str)
     parser.add_argument("--consumer-local-root", type=Path, help="Optional directory containing local consumer clones by repo name")
+    parser.add_argument("--clone-consumers", action="store_true",
+                        help="Clone impacted consumers into fresh directories under --consumer-local-root")
     parser.add_argument("--consumer-filter", action="append", default=[])
     parser.add_argument("--starter-template-filter", action="append", default=[])
     parser.add_argument("--out-summary", default="artifacts/cross-repo-workflow-updater-summary.json", type=Path)
@@ -200,12 +212,18 @@ def load_manifest(manifest_path: Path) -> dict[str, Any]:
     if not isinstance(consumers, list):
         raise SystemExit("Manifest key 'consumers' must be a list.")
 
+    clone_names: set[str] = set()
     for consumer in consumers:
         if not isinstance(consumer, dict):
             raise SystemExit("Each consumer entry must be an object.")
         repo = str(consumer.get("repo") or "").strip()
-        if not repo or "/" not in repo:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+", repo) or repo.split("/")[1] in {".", ".."}:
             raise SystemExit(f"Consumer entry has invalid repo slug: {repo!r}")
+        name = repo_name_from_slug(repo).casefold()
+        if name in clone_names:
+            raise SystemExit(f"Duplicate consumer clone directory for {repo}")
+        clone_names.add(name)
+        consumer["repo"] = repo
         base_branch = str(consumer.get("baseBranch") or "").strip()
         if not base_branch:
             raise SystemExit(
@@ -222,20 +240,24 @@ def load_manifest(manifest_path: Path) -> dict[str, Any]:
         if not isinstance(bindings, list):
             raise SystemExit(f"Consumer {repo} must define managedBindings as a list.")
 
+        targets: set[str] = set()
         for binding in bindings:
             if not isinstance(binding, dict):
                 raise SystemExit(f"Consumer {repo} has a non-object binding entry.")
             starter_template = normalize_path(str(binding.get("starterTemplate") or "").strip())
             target_path = normalize_path(str(binding.get("targetPath") or "").strip())
             divergence_policy = str(binding.get("divergencePolicy") or "").strip()
-            if not starter_template.startswith(ALLOWED_BINDING_PREFIX):
+            if not re.fullmatch(re.escape(ALLOWED_BINDING_PREFIX) + r"[A-Za-z0-9_.-]+\.ya?ml", starter_template):
                 raise SystemExit(
                     f"Consumer {repo} binding starterTemplate must live under {ALLOWED_BINDING_PREFIX}: {starter_template}"
                 )
-            if not target_path.startswith(ALLOWED_TARGET_PREFIX):
+            if not re.fullmatch(re.escape(ALLOWED_TARGET_PREFIX) + r"[A-Za-z0-9_.-]+\.ya?ml", target_path):
                 raise SystemExit(
                     f"Consumer {repo} binding targetPath must live under {ALLOWED_TARGET_PREFIX}: {target_path}"
                 )
+            if target_path.casefold() in targets:
+                raise SystemExit(f"Consumer {repo} has duplicate workflow target: {target_path}")
+            targets.add(target_path.casefold())
             if divergence_policy != "exact":
                 raise SystemExit(
                     f"Consumer {repo} binding {target_path} must use divergencePolicy='exact' in V1."
@@ -286,18 +308,16 @@ def resolve_changed_starter_templates(
 
     zero = "0" * 40
     if not previous_source_commit or previous_source_commit == zero:
-        changed = set()
-        for suffix in ("*.yml", "*.yaml"):
-            for path in repo_root.glob(f"templates/starter-workflows/{suffix}"):
-                changed.add(normalize_path(str(path.relative_to(repo_root))))
-        return sorted(changed)
+        paths = run_git(repo_root, ["ls-tree", "-r", "--name-only", source_commit, "--", ALLOWED_BINDING_PREFIX])
+        return sorted(path for path in paths.splitlines() if path.endswith((".yml", ".yaml")))
 
     out = run_git(
         repo_root,
         [
             "diff",
             "--name-only",
-            f"{previous_source_commit}...{source_commit}",
+            "--no-renames",
+            previous_source_commit, source_commit,
             "--",
             "templates/starter-workflows/*.yml",
             "templates/starter-workflows/*.yaml",
@@ -344,10 +364,16 @@ def resolve_default_branch(local_repo: Path) -> str | None:
     return branch or None
 
 
-def read_text_if_exists(path: Path) -> str | None:
-    if not path.exists():
-        return None
-    return path.read_text(encoding="utf-8")
+def consumer_path(repo: Path, relative: str) -> Path:
+    """Refuse to read or write managed files through a checkout symlink."""
+    path = repo
+    if Path(relative).is_absolute() or ".." in Path(relative).parts:
+        raise RuntimeError("Invalid consumer-relative path.")
+    for part in Path(relative).parts:
+        path = path / part
+        if path.is_symlink():
+            raise RuntimeError("Consumer path contains a symlink.")
+    return path
 
 
 def classify_binding_preview(
@@ -359,8 +385,8 @@ def classify_binding_preview(
     starter_template = str(binding["starterTemplate"])
     target_path = str(binding["targetPath"])
 
-    source_path = repo_root / starter_template
-    if not source_path.exists():
+    source_text = history.read_text_at_commit(history.source_commit, starter_template)
+    if source_text is None:
         return BindingPreview(
             starter_template=starter_template,
             target_path=target_path,
@@ -368,10 +394,9 @@ def classify_binding_preview(
             message=f"Starter template not found: {starter_template}",
         )
 
-    source_text = source_path.read_text(encoding="utf-8")
     candidate_pinned_refs = extract_pinned_refs(source_text)
-    consumer_target = consumer_repo / target_path
-    target_text = read_text_if_exists(consumer_target)
+    consumer_target = consumer_path(consumer_repo, target_path)
+    target_text = consumer_target.read_bytes().decode("utf-8") if consumer_target.exists() else None
 
     if target_text is None:
         return BindingPreview(
@@ -380,6 +405,7 @@ def classify_binding_preview(
             status="candidate_create",
             message="Target workflow file is missing and would be created.",
             candidate_pinned_refs=candidate_pinned_refs,
+            source_text=source_text,
         )
 
     current_pinned_refs = extract_pinned_refs(target_text)
@@ -391,6 +417,7 @@ def classify_binding_preview(
             message="Consumer target already matches the canonical starter template.",
             current_pinned_refs=current_pinned_refs,
             candidate_pinned_refs=candidate_pinned_refs,
+            source_text=source_text,
         )
 
     matched_commit = history.find_matching_commit(starter_template, target_text)
@@ -406,6 +433,7 @@ def classify_binding_preview(
             matched_template_commit=matched_commit,
             current_pinned_refs=current_pinned_refs,
             candidate_pinned_refs=candidate_pinned_refs,
+            source_text=source_text,
         )
 
     return BindingPreview(
@@ -418,11 +446,12 @@ def classify_binding_preview(
         ),
         current_pinned_refs=current_pinned_refs,
         candidate_pinned_refs=candidate_pinned_refs,
+        source_text=source_text,
     )
 
 
 def git_worktree_is_clean(repo_root: Path) -> bool:
-    out = run_command(["git", "status", "--porcelain"], cwd=repo_root, check=False)
+    out = run_command(["git", "status", "--porcelain"], cwd=repo_root)
     return not out.strip()
 
 
@@ -440,11 +469,18 @@ def validate_yaml_if_possible(path: Path) -> tuple[bool, str]:
         return False, f"YAML parse failed: {exc}"
 
 
-def prepare_updater_branch(local_repo: Path, base_branch: str, updater_branch: str) -> None:
+def refresh_consumer_base(local_repo: Path, base_branch: str) -> None:
     if not git_worktree_is_clean(local_repo):
         raise RuntimeError("Consumer repo working tree is not clean.")
-    run_command(["git", "fetch", "origin", base_branch], cwd=local_repo)
-    run_command(["git", "checkout", "-B", updater_branch, f"origin/{base_branch}"], cwd=local_repo)
+    run_command(["git", "fetch", "origin", f"refs/heads/{base_branch}"], cwd=local_repo)
+    # Compare on the very same tree that will become the proposed update.
+    run_command(["git", "checkout", "--detach", "FETCH_HEAD"], cwd=local_repo)
+
+
+def prepare_updater_branch(local_repo: Path, base_branch: str, updater_branch: str) -> None:
+    if updater_branch in {base_branch, "main", "master"}:
+        raise RuntimeError("Cannot use a protected branch as an updater branch.")
+    run_command(["git", "checkout", "-b", updater_branch, "HEAD"], cwd=local_repo)
     if not git_worktree_is_clean(local_repo):
         raise RuntimeError("Consumer repo working tree became dirty immediately after branch preparation.")
 
@@ -469,11 +505,9 @@ def apply_managed_updates(repo_root: Path, local_repo: Path, bindings: list[Bind
     for binding in bindings:
         if binding.status not in {"candidate_create", "candidate_update"}:
             continue
-        source_path = repo_root / binding.starter_template
-        target_path = local_repo / binding.target_path
-        source_text = source_path.read_text(encoding="utf-8")
+        target_path = consumer_path(local_repo, binding.target_path)
         target_path.parent.mkdir(parents=True, exist_ok=True)
-        target_path.write_text(source_text, encoding="utf-8")
+        target_path.write_bytes(binding.source_text.encode("utf-8"))
         run_command(["git", "add", binding.target_path], cwd=local_repo)
         changed_paths.append(binding.target_path)
     return changed_paths
@@ -492,7 +526,7 @@ def validate_staged_targets(local_repo: Path, changed_paths: list[str]) -> tuple
 
 
 def collect_binding_diff_facts(repo_root: Path, local_repo: Path, binding: BindingPreview) -> list[str]:
-    source_text = (repo_root / binding.starter_template).read_text(encoding="utf-8")
+    source_text = binding.source_text
     target_text = (local_repo / binding.target_path).read_text(encoding="utf-8")
     facts: list[str] = []
 
@@ -529,7 +563,7 @@ def build_normalization_patch_text(repo_root: Path, local_repo: Path, bindings: 
     parts: list[str] = []
     for binding in bindings:
         current_text = (local_repo / binding.target_path).read_text(encoding="utf-8").splitlines(keepends=True)
-        desired_text = (repo_root / binding.starter_template).read_text(encoding="utf-8").splitlines(keepends=True)
+        desired_text = binding.source_text.splitlines(keepends=True)
         diff_lines = list(
             difflib.unified_diff(
                 current_text,
@@ -611,11 +645,11 @@ def write_manual_review_artifacts(
     include_normalization_patch: bool,
 ) -> tuple[list[str], str, str | None]:
     repo_name = repo_name_from_slug(consumer.repo)
-    base_dir = local_repo / artifact_dir
+    base_dir = consumer_path(local_repo, artifact_dir)
     base_dir.mkdir(parents=True, exist_ok=True)
 
     report_rel = normalize_path(f"{artifact_dir.rstrip('/')}/{repo_name}-shared-workflow-divergence-{source_commit[:7]}.md")
-    report_path = local_repo / report_rel
+    report_path = consumer_path(local_repo, report_rel)
     report_text = build_manual_review_report(repo_root, local_repo, shared_repository, source_commit, consumer, diverged_bindings)
     report_path.write_text(report_text, encoding="utf-8")
 
@@ -623,7 +657,7 @@ def write_manual_review_artifacts(
     patch_rel: str | None = None
     if include_normalization_patch:
         patch_rel = normalize_path(f"{artifact_dir.rstrip('/')}/{repo_name}-shared-workflow-normalization-{source_commit[:7]}.patch")
-        patch_path = local_repo / patch_rel
+        patch_path = consumer_path(local_repo, patch_rel)
         patch_text = build_normalization_patch_text(repo_root, local_repo, diverged_bindings)
         patch_path.write_text(patch_text, encoding="utf-8")
         changed_paths.append(patch_rel)
@@ -1453,6 +1487,7 @@ def evaluate_consumer(
     manual_review_artifact_dir: str,
     include_normalization_patch: bool,
     branch_prefix: str,
+    clone_consumers: bool = False,
 ) -> ConsumerPreview:
     repo_slug = str(consumer["repo"])
     impacted_bindings_raw = [
@@ -1469,6 +1504,22 @@ def evaluate_consumer(
             message="No enabled managed bindings were impacted by the changed starter templates.",
             bindings=[],
         )
+
+    if clone_consumers:
+        # Use a new directory. Never remove or replace an existing local checkout.
+        if consumer_local_root is None:
+            raise ValueError("--clone-consumers requires --consumer-local-root")
+        dest = consumer_local_root / repo_name_from_slug(repo_slug)
+        try:
+            dest.mkdir(parents=True, exist_ok=False)
+            run_command(
+                ["git", "clone", "--depth", "1", "--branch", consumer["baseBranch"],
+                 f"https://github.com/{repo_slug}.git", str(dest)],
+                cwd=repo_root,
+            )
+        except (OSError, RuntimeError):
+            return ConsumerPreview(repo_slug, consumer["baseBranch"], "checkout_failed",
+                                   "Could not prepare a fresh consumer clone.", [])
 
     local_repo = resolve_consumer_local_repo(consumer_local_root, repo_slug)
     base_branch = str(consumer.get("baseBranch") or "").strip() or None
@@ -1509,7 +1560,18 @@ def evaluate_consumer(
             bindings=bindings,
         )
 
-    previews = [classify_binding_preview(repo_root, local_repo, binding, history) for binding in impacted_bindings_raw]
+    if execute and not dry_run and not clone_consumers:
+        try:
+            refresh_consumer_base(local_repo, base_branch)
+        except (RuntimeError, OSError):
+            return ConsumerPreview(repo_slug, base_branch, "checkout_failed", "Could not refresh a clean consumer base.", [])
+
+    try:
+        previews = [classify_binding_preview(repo_root, local_repo, binding, history) for binding in impacted_bindings_raw]
+    except (RuntimeError, OSError, UnicodeError, subprocess.CalledProcessError):
+        return ConsumerPreview(repo_slug, base_branch, "render_failed", "Could not read exact workflow inputs.", [])
+    if any(item.status == "render_failed" for item in previews):
+        return ConsumerPreview(repo_slug, base_branch, "render_failed", "A managed template is unavailable.", previews)
     candidate_bindings = [item for item in previews if item.status in {"candidate_create", "candidate_update"}]
     diverged_bindings = [item for item in previews if item.status == "diverged"]
     updater_branch = f"{branch_prefix}{source_commit[:7]}"
@@ -1565,6 +1627,10 @@ def evaluate_consumer(
                     updater_branch=updater_branch,
                     manual_review_delivery=manual_review_delivery,
                 )
+
+            if not create_pr:
+                return ConsumerPreview(repo_slug, base_branch, "manual_review_required_no_pr",
+                                       "A managed comment requires explicit PR creation authority.", previews)
 
             remote = resolve_github_remote(local_repo)
             token, token_source = discover_github_token(remote, local_repo)
@@ -1859,6 +1925,10 @@ def write_summary(path: Path, payload: dict[str, Any]) -> None:
 
 def main() -> int:
     args = parse_args()
+    if args.dry_run and (args.execute or args.create_pr):
+        raise SystemExit("--dry-run cannot be combined with --execute or --create-pr")
+    if args.clone_consumers and not args.consumer_local_root:
+        raise SystemExit("--clone-consumers requires --consumer-local-root")
     if args.create_pr:
         args.execute = True
 
@@ -1868,7 +1938,12 @@ def main() -> int:
     out_summary = (repo_root / args.out_summary).resolve()
 
     manifest = load_manifest(manifest_path)
-    history = StarterTemplateHistory(repo_root)
+    args.source_commit = run_git(repo_root, ["rev-parse", "--verify", "--end-of-options", args.source_commit + "^{commit}"])
+    if args.previous_source_commit and args.previous_source_commit != "0" * 40:
+        args.previous_source_commit = run_git(
+            repo_root, ["rev-parse", "--verify", "--end-of-options", args.previous_source_commit + "^{commit}"]
+        )
+    history = StarterTemplateHistory(repo_root, args.source_commit)
     changed_templates = resolve_changed_starter_templates(
         repo_root=repo_root,
         previous_source_commit=args.previous_source_commit,
@@ -1901,6 +1976,7 @@ def main() -> int:
                 manual_review_artifact_dir=str(args.manual_review_artifact_dir),
                 include_normalization_patch=bool(args.include_normalization_patch),
                 branch_prefix=str(args.branch_prefix),
+                clone_consumers=args.clone_consumers,
             )
         )
 
@@ -1918,7 +1994,7 @@ def main() -> int:
         "changedStarterTemplates": changed_templates,
         "consumers": [preview_to_dict(item) for item in previews],
         "limitations": [
-            "Remote consumer clone/bootstrap is not implemented yet.",
+            "Dry runs with --clone-consumers still read selected consumer repositories.",
             "PR creation depends on local consumer clones plus at least one working PR provider/auth path (gh, GitHub REST API token, or GitHub GraphQL token).",
         ],
     }

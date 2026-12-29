@@ -1,14 +1,14 @@
 id: transcript-archive-blocks
 title: Reuse transcript captures and stop on blocked access
-status: preparing_publication
+status: in_review
 owner: fr-meyer
 branch: docs/transcript-archive-blocks
 base_branch: dev
-base_sha: d59277166070dcff82cea88adae15c51d2782b2a
+base_sha: b23a6ebe258821e2f3c52a3d2e9858ecc4e1919b
 github:
   issue: null
-  pull_request: null
-  url: null
+  pull_request: 115
+  url: https://github.com/fr-meyer/agent-toolkit/pull/115
 scope:
   - .speculoos/manifest.yaml
   - .speculoos/tasks/transcript-archive-blocks.yaml
@@ -24,7 +24,7 @@ acceptance:
 delivery_policy:
   mode: inherit_branch_policy
 publication_boundary:
-  statement: Source review only. No permission to merge, dispatch a pilot, deploy or release.
+  statement: Source review and separate owner-approved integration of this PR into dev only. No auto-merge, pilot, deployment or release.
 documentation_impact:
   status: documented
   rationale: The portable instructions in skills/youtube-transcript-archive/SKILL.md use the current helper interfaces. No runtime behavior or access policy changes.
@@ -32,4 +32,4 @@ validation:
   - python3 -m unittest discover -s scripts/github/tests
   - git diff --check origin/dev...HEAD
 private_data_scan: required
-publish_authority: Owner authorized source publication and normal checks only.
+publish_authority: Owner authorized source publication, normal checks and manual integration of this PR into dev after review.
