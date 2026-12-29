@@ -1,0 +1,36 @@
+{
+  "manifest": {
+    "schemaVersion": "1.0.0",
+    "sharedRepository": "fixture/toolkit",
+    "sourceBranch": "dev",
+    "consumers": [
+      {
+        "repo": "fixture/consumer",
+        "baseBranch": "dev",
+        "managedBindings": [
+          {
+            "starterTemplate": "templates/starter-workflows/example.yml",
+            "targetPath": ".github/workflows/managed.yml",
+            "divergencePolicy": "exact"
+          }
+        ]
+      }
+    ]
+  },
+  "previous": "name: Synthetic consumer\non: push\njobs:\n  check:\n    uses: fixture/toolkit/.github/workflows/example.yml@1111111111111111111111111111111111111111\n",
+  "current": "name: Synthetic consumer\non: push\njobs:\n  check:\n    uses: fixture/toolkit/.github/workflows/example.yml@2222222222222222222222222222222222222222\n",
+  "expectedPreview": {
+    "repo": "fixture/consumer",
+    "resolvedBaseBranch": "dev",
+    "status": "would_open_pr",
+    "bindings": [
+      {
+        "starterTemplate": "templates/starter-workflows/example.yml",
+        "targetPath": ".github/workflows/managed.yml",
+        "status": "candidate_update",
+        "currentPinnedRefs": ["1111111111111111111111111111111111111111"],
+        "candidatePinnedRefs": ["2222222222222222222222222222222222222222"]
+      }
+    ]
+  }
+}

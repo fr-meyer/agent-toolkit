@@ -168,7 +168,20 @@ Use this as the shared engine for distributing starter-workflow updates from thi
 - may create updater branches in consumer repos
 - may open reviewable PRs in consumer repos
 - may post or update a managed divergence-review comment on the opened PR
-- uploads the updater summary artifact and local consumer clone workspace
+- uploads only the JSON summary. Consumer checkouts and Git configuration stay on the runner.
+
+### Checkout and consumer access
+
+Toolkit checkout uses `github.token` with full history, read permissions and
+credential persistence disabled. Only the updater step receives the optional
+elevated credential, falling back to the built-in token. Git uses the runner's
+GitHub CLI credential helper for consumer operations. The helper is scoped to
+the process and clone URLs contain no credentials.
+
+The updater filters bindings before cloning. An empty registry yields an empty
+summary. A dry run can still read consumer repositories. Use the [isolated
+fixture](cross-repo-workflow-updater-contract.md#isolated-consumer-check) for
+validation without consumer access.
 
 ### Notes
 - This reusable engine is intentionally separate from the trigger wrapper so the repo-local workflow layout stays aligned with the source-library model.
@@ -281,6 +294,7 @@ Use this as the repo-local validation entrypoint when the repository-similarity-
   - source in `templates/repo-workflow-materialization-manifest.json`
 - **Purpose:**
   - run the focused provider-free contract tests
+  - check the real updater against `scripts/github/tests/fixtures/cross_repo_workflow_updater/consumer.json` and its `expectedPreview` in local Git repositories
   - evaluate deterministic positive and fail-closed fixtures
   - prove exact-head evidence, actor separation, claim idempotency, bounded cycles, required checks, and human-only merge readiness
 
