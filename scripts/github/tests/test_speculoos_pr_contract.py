@@ -22,9 +22,18 @@ class SpeculoosPrContractUnitTests(unittest.TestCase):
         text = "id: example-task\nnested:\n  id: wrong\n"
         self.assertEqual(MODULE._top_level_scalar(text, "id"), TASK)
 
-    def test_nested_scalar_reads_delivery_mode(self):
-        text = "delivery_policy:\n  mode: inherit_branch_policy\nnotes:\n  - kept\n"
-        self.assertEqual(MODULE._nested_scalar(text, "delivery_policy", "mode"), "inherit_branch_policy")
+    def test_reads_only_the_delivery_block(self):
+        text = 'delivery_policy:\n  mode: "inherit_branch_policy"\nnotes:\n  mode: other\n'
+        self.assertEqual(MODULE._task_delivery_mode(text), "inherit_branch_policy")
+
+    def test_explicit_no_merge_policy_requires_reason(self):
+        policy = "delivery_policy:\n  mode: stop_after_review\n"
+        self.assertEqual(MODULE._task_delivery_mode(policy + "  reason: Owner requested no merge\n"), "stop_after_review")
+        for reason in ("", "null", "true", "false", "~", "' '", "# not a reason", "[]", "|"):
+            with self.subTest(reason=reason):
+                self.assertIsNone(MODULE._task_delivery_mode(policy + "  reason: " + reason + "\nnotes:\n  reason: unrelated\n"))
+        self.assertIsNone(MODULE._task_delivery_mode(policy + "notes:\n  reason: wrong section\n"))
+        self.assertIsNone(MODULE._task_delivery_mode("delivery_policy:\n  mode: skip_all_gates\n"))
 
     def test_changed_file_packet_parser(self):
         packet = "## Changed Files For Publish\n\n- `b.py`\n- `a.py`\n\n## Validation\n"
@@ -139,6 +148,73 @@ class SpeculoosPrContractIntegrationTests(unittest.TestCase):
         report = MODULE.validate(self.args())
         self.assertEqual(report["status"], "ok", report)
         self.assertEqual(report["blockers"], [])
+        self.assertEqual(report["delivery_policy"], {"mode": "inherit_branch_policy", "stop_after_review": False})
+        self.assertIs(report["merge_allowed"], False)
+        self.assertIs(report["auto_merge_allowed"], False)
+
+    def test_explicit_stop_after_review_preserves_all_other_gates(self):
+        task_path = self.repo / f".speculoos/tasks/{TASK}.yaml"
+        task_path.write_text(task_path.read_text().replace("mode: inherit_branch_policy", "mode: stop_after_review\n  reason: Owner requires human-controlled no-merge delivery"))
+        self.git("add", "."); self.git("commit", "-qm", "explicit no-merge policy")
+        self.head_sha = self.git("rev-parse", "HEAD").strip()
+        report = MODULE.validate(self.args())
+        self.assertEqual(report["status"], "ok", report)
+        self.assertEqual(report["delivery_policy"], {"mode": "stop_after_review", "stop_after_review": True})
+        self.assertIs(report["merge_allowed"], False)
+        self.assertIs(report["auto_merge_allowed"], False)
+        self.assertNotIn("Owner requires", json.dumps(report))
+        self.assertIn("actor_policy", [check["name"] for check in report["checks"]])
+        args = self.args()
+        args.expected_head_sha = "f" * 40
+        blocked = MODULE.validate(args)
+        self.assertEqual(blocked["status"], "blocked")
+        self.assertEqual(blocked["delivery_policy"], report["delivery_policy"])
+
+    def test_absent_and_ambiguous_policies_never_default_to_inheritance(self):
+        path = self.repo / f".speculoos/tasks/{TASK}.yaml"
+        prefix = path.read_text().split("delivery_policy:")[0]
+        inherit = "delivery_policy:\n  mode: inherit_branch_policy\n"
+        hold = "delivery_policy:\n  mode: stop_after_review\n  reason: Held\n"
+        for policy in ("", hold + inherit, inherit + hold,
+                       inherit + "  mode: stop_after_review\n  reason: Held\n",
+                       hold + "  reason: Duplicate\n", inherit + "'delivery_policy': {}\n",
+                       "delivery_policy:\n  mode: stop_after_review\nnotes:\n  reason: unrelated\n"):
+            with self.subTest(policy=policy):
+                path.write_text(prefix + policy)
+                self.git("add", ".")
+                self.git("commit", "-qm", "change delivery policy")
+                self.head_sha = self.git("rev-parse", "HEAD").strip()
+                report = MODULE.validate(self.args())
+                self.assertEqual(report["status"], "blocked")
+                self.assertEqual(report["delivery_policy"], {"mode": None, "stop_after_review": True})
+                self.assertTrue(any(item.startswith("delivery_policy:") for item in report["blockers"]))
+                self.assertIs(report["merge_allowed"], False)
+                self.assertIs(report["auto_merge_allowed"], False)
+
+    def test_declared_task_bindings_must_match_the_reviewed_checkout(self):
+        task_path = f".speculoos/tasks/{TASK}.yaml"
+        task = (self.repo / task_path).read_text()
+        manifest = f"current_task: {TASK}\ncurrent_task_metadata: {task_path}\n"
+        for name, pointer, revision, valid in (
+            ("matching", manifest, f'base_sha: "{self.base_sha}"\n', True),
+            ("stale task path", manifest.replace(task_path, ".speculoos/tasks/other.yaml"), "", False),
+            ("stale base", manifest, "base_sha: " + "f" * 40 + "\n", False),
+            ("empty base", manifest, "base_sha:\n", False),
+            ("ambiguous task", manifest + "current_task: other\n", "", False),
+            ("ambiguous path", manifest + "'current_task_metadata': other\n", "", False),
+            ("ambiguous base", manifest, f"base_sha: {self.base_sha}\nbase_sha: invalid\n", False),
+        ):
+            with self.subTest(name=name):
+                self.write(".speculoos/manifest.yaml", pointer)
+                self.write(task_path, task + revision)
+                self.git("add", ".speculoos")
+                self.git("commit", "-qm", name)
+                self.head_sha = self.git("rev-parse", "HEAD").strip()
+                report = MODULE.validate(self.args())
+                self.assertEqual(report["status"], "ok" if valid else "blocked")
+                self.assertIs(report["delivery_policy"]["stop_after_review"], not valid)
+                self.assertIs(report["merge_allowed"], False)
+                self.assertIs(report["auto_merge_allowed"], False)
 
     def test_head_mismatch_fails_closed(self):
         args = self.args()
@@ -146,6 +222,8 @@ class SpeculoosPrContractIntegrationTests(unittest.TestCase):
         report = MODULE.validate(args)
         self.assertEqual(report["status"], "blocked")
         self.assertTrue(any(item.startswith("exact_git_identity:") for item in report["blockers"]))
+        self.assertIs(report["delivery_policy"]["stop_after_review"], True)
+        self.assertIs(report["auto_merge_allowed"], False)
 
     def test_packet_drift_fails_closed(self):
         packet = self.repo / f"specs/{TASK}/pr-body.md"

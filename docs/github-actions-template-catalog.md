@@ -480,6 +480,26 @@ Use this as the repo-local validation entrypoint when the repository-similarity-
 - The local official Speculoos CLI remains the authoring-time validator and publication-packet checker. The hosted job uses the narrower repository-bound contract so the public repository does not need credentials for the private Speculoos source repository.
 - The repository records `dev` explicitly while the independent custom merge controller remains authoritative for the broader any-valid-base-except-`main`/`master` policy.
 
+## 14. Standalone explicit-request admission diagnostic
+
+- **Type:** starter workflow
+- **Canonical source:** `templates/starter-workflows/pullfrog-standalone-admission.yml`
+- **Live/runtime copy:** `.github/workflows/pullfrog-standalone-admission.yml`
+- **Governed by:** repo-workflow materialization manifest
+- **Purpose:** authenticate an exact comment/manual request independently of Speculoos and report the admission result.
+- **Retention** is one day for a successful redacted v2 summary. Failed runs skip upload. The private journal, task and initiator stay out of the artifact.
+- **Security boundary:** disabled by default; immutable trusted controller SHA; read-only token; no PR-source checkout, provider, worker, publisher or merge job; no persisted checkout credentials.
+- **Not qualification:** local CAS and artifact upload do not establish hosted durable claim persistence, coding/Decision runtime isolation, billing hard-stop, authentic live review collection or publisher readiness.
+- See `docs/standalone-pr-automation.md` for acceptance gates and rollback boundaries.
+
+## 15. Standalone contract CI
+
+The starter `templates/starter-workflows/pullfrog-standalone-ci.yml` renders to
+`.github/workflows/pullfrog-standalone-ci.yml`. The read-only Linux job tests
+the exact PR head with Python fixtures and the Node relay's isolated SDK.
+The local test clients provide no provider, publisher or merge authority.
+It calls no reusable workflow and needs no ref diffusion.
+
 ## Live runtime copies in this repo
 
 These files exist under `.github/workflows/` and should not be treated as the primary authoring location:
@@ -495,6 +515,8 @@ These files exist under `.github/workflows/` and should not be treated as the pr
 - `.github/workflows/pullfrog-cloud-coordinator-dry-run.yml`
 - `.github/workflows/pullfrog-review-fallback.yml`
 - `.github/workflows/pullfrog-cloud-remediation-loop.yml`
+- `.github/workflows/pullfrog-standalone-admission.yml`
+- `.github/workflows/pullfrog-standalone-ci.yml`
 - `.github/workflows/speculoos.yml`
 
 Their canonical sources are:
@@ -510,6 +532,8 @@ Their canonical sources are:
 - `templates/starter-workflows/pullfrog-cloud-coordinator-dry-run.yml`
 - `templates/starter-workflows/pullfrog-review-fallback.yml`
 - `templates/starter-workflows/pullfrog-cloud-remediation-loop.yml`
+- `templates/starter-workflows/pullfrog-standalone-admission.yml`
+- `templates/starter-workflows/pullfrog-standalone-ci.yml`
 - `templates/starter-workflows/speculoos.yml`
 
 ## Maintenance rule for this catalog
