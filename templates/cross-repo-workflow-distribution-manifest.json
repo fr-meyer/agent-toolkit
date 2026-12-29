@@ -1,7 +1,19 @@
 {
   "schemaVersion": "1.0.0",
-  "description": "Registers consumer repositories whose live .github/workflows files are exact-managed from canonical starter templates in this shared workflow asset library.",
+  "description": "Registers managed starter workflows and manually requested comparisons of customized consumer workflows.",
   "sharedRepository": "fr-meyer/agent-toolkit",
   "sourceBranch": "dev",
-  "consumers": []
+  "consumers": [
+    {
+      "repo": "fr-meyer/model-a-la-carte",
+      "baseBranch": "dev",
+      "managedBindings": [
+        {
+          "starterTemplate": "templates/starter-workflows/pullfrog.yml",
+          "targetPath": ".github/workflows/pullfrog.yml",
+          "divergencePolicy": "review-only"
+        }
+      ]
+    }
+  ]
 }

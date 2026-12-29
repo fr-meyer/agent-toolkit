@@ -95,5 +95,5 @@ gates:
     - hosted-review-fallback-pilot-separate-approval
     - composite-review-gate-consumers-validated
     - required-check-migration-separate-approval
-current_task: archive-windows-20261229
-current_task_metadata: .speculoos/tasks/archive-windows-20261229.yaml
+current_task: standalone-qualification-20261229
+current_task_metadata: .speculoos/tasks/standalone-qualification-20261229.yaml

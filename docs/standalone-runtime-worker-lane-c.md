@@ -76,3 +76,50 @@ Manual Gates: parent-owned exact hosting/credential/provider qualification and
 finite live pilot. No new owner approval is inferred from this source deliverable.
 Recommendation: keep admission closed until independently verified isolation and
 subscription-only no-incremental-billing enforcement exist on that exact host.
+
+## Local offline coding pilot
+
+The opt-in [offline worker](../scripts/github/pullfrog_offline_coder.py) produces
+a bounded proposal from public text. It needs a dedicated local ARM64 Linux
+Docker engine with cgroup v2, a trusted Docker client, authenticated host
+custody of the socket, no untrusted co-tenants, and a pre-provisioned volume.
+It does not act as the hosted subscription worker or publish its own output.
+
+1. Pull the official CPU image by the complete `IMAGE` reference. Inspect
+   that reference on the isolated engine. Verify Linux ARM64 and the exact
+   reference in `RepoDigests`. The registry index selects ARM64 manifest
+   `sha256:4c479682036e0e35dd79fd56d16114945dd64d04ee146c1a84b82dfd80398b77`.
+   Depending on the Docker image store, the local ID can be the index digest
+   or that manifest's configuration digest, pinned as `ARM64_CONFIG`.
+   The worker checks this mapping before reservation, requires the container
+   to match the observed ID and requested reference, then verifies the CLI
+   and library against `BINARY` and `LIB` before inference.
+2. Stage the [Qwen coding model](https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF/tree/f86cb2c1fa58255f8052cc32aeede1b7482d4361)
+   from that revision. Verify the SHA-256 of the Q4_K_M GGUF against `MODEL`.
+   Put only those model bytes in a local volume named `toolkit-coder-v1` as
+   `coder.gguf`, readable by UID 65534. The worker verifies all three files
+   before inference and mounts only that volume, read-only.
+3. Call `propose` with a trusted socket, private absolute claim directory,
+   SHA-256 job identity tied to the original request, full Git head SHA, public
+   ASCII prompt and a host cancellation function. The job ID must stay fixed
+   across restarts. Before sending the prompt, check the immutable scope and
+   intended destination. Docker metadata may retain the public prompt.
+4. Check the response digest and the exact source revision independently.
+   Treat output as data. For a spelling-only repair to a bytes literal,
+   accept only the intended line and require identical parsed Python syntax
+   trees with warnings treated as errors on the corrected source. Run the
+   trusted regression suite before a separate publisher can act.
+
+The container has no network, GPU, host files, provider account, publisher or
+paid fallback. The command caps output at 160 tokens, the context at 2048
+tokens and CPU time at 90 seconds. Limits also cover wall time, memory,
+processes, scratch space and captured bytes. A receipt reports provider calls
+and incremental provider charges only. It makes no claim of free hardware,
+measured utility cost or subscription eligibility. On a lost response, timeout
+or failed cleanup keep the spent claim. Inspect the dedicated engine and
+reconcile manually before any new work. The host must keep the claim directory
+and check for stale containers across crashes. A standalone claim file does
+not replace the hosted history and cancellation service.
+
+Run offline regressions with
+`python3 -m unittest discover -s scripts/github/tests -p test_pullfrog_offline_coder.py`.

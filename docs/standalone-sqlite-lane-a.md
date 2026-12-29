@@ -86,6 +86,40 @@ to the observed evidence. A green CI run cannot stand in for a requested review.
 Later attempts keep their full predecessor documents, including old decisions,
 plans, intents and receipts. The adapters deny hosted effects throughout.
 
+## Local effect reservations and recovery
+
+`pullfrog_standalone_reservations.SQLiteReservations` implements the Runtime
+reservation port and a persistent cancellation signal. Pass the same SQLite
+backend, trusted request and controller generation to every operation. Supply
+the port as both `reservations` and `cancel`. Existing hosted checkpoint
+refusals still apply.
+
+1. Exclusive database provisioning creates the empty reservation ledger with
+   the journal. Older databases without the ledger remain readable by the
+   journal adapter. Reservation recovery refuses missing or damaged history.
+2. Construct the port without `expected_checkpoint` for inspection only.
+   `inventory()` reports the phase, acknowledgement, consumed effect IDs,
+   cancellation, bounded outcomes and a combined checkpoint. For a positively
+   provisioned new file, retain the initial checkpoint independently. Pass a
+   trusted checkpoint to a new port before admitting work.
+3. Every consumption validates the current journal inside a SQLite write
+   transaction and binds the original deadline, attempt, request, evidence or
+   plan, and journal acknowledgement. It returns a receipt only after commit
+   and readback. Only the issuing process and port can use that receipt.
+   Cancellation is one-way. An authorized host can call `cancel()` during an
+   active claim. Late Decision accounting remains possible and costs stay
+   unknown. No operation deletes a reservation or refunds an attempt.
+4. Independently retain the combined checkpoint after each transition. On
+   restart compare against that trusted inventory. Never take a checkpoint
+   from a recovered file as proof of its own freshness. On divergence,
+   uncertain outcome or missing acknowledgement, hold the effect and
+   reconcile independently. Reopening cannot revive an old permit.
+
+This local port supplies neither a trusted checkpoint inventory nor a billing
+limit, lease service, scheduler or process supervisor. A host must authenticate
+cancellation, stop and reap work, enforce spending and retain rollback evidence
+outside this file. A cancellation signal alone cannot establish quiescence.
+
 ## Tests and evidence
 
 Focused tests use actual temporary files, real Store validation and actual
@@ -102,6 +136,7 @@ Run:
 
     python3 -m unittest discover -s scripts/github/tests -p test_pullfrog_standalone_store.py -v
     python3 -m unittest discover -s scripts/github/tests -p test_pullfrog_standalone_sqlite.py -v
+    python3 -m unittest discover -s scripts/github/tests -p test_pullfrog_standalone_reservations.py -v
     python3 -m unittest discover -s scripts/github/tests -p 'test_pullfrog_standalone*.py'
 
 ## Explicit remaining qualification gaps
