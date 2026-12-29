@@ -86,15 +86,21 @@ class Runtime:
         self._last = max(wall, self._last, self._wall + int(elapsed))
         return self._last
 
+    def _deadline(self, doc):
+        deadline = min(self.request['expires_at'],
+                       doc['state']['started_at'] + self.request['budget']['max_seconds'])
+        if doc['phase'] in ('worker_ready', 'publication_pending'):
+            deadline = min(deadline, doc['artifacts']['worker_plan']['deadline'])
+        return deadline
+
     def _guard(self, record):
         doc = record['document']
         state = doc['state']
         now = self._time()
         require(now >= state['started_at'] + state['seconds'] - 1, 'clock_regression')
         guard = EffectGuard(self.request, state, doc['binding'],
-                            policy_loader=self._live_policy, now=now, clock=self.clock)
-        if doc['phase'] in ('worker_ready', 'publication_pending'):
-            guard.deadline = min(guard.deadline, doc['artifacts']['worker_plan']['deadline'])
+                            policy_loader=self._policy_for(record), now=now, clock=self.clock)
+        guard.deadline = self._deadline(doc)
         guard.check()
         return guard
 
@@ -136,9 +142,7 @@ class Runtime:
         identity = dict(kind=kind, binding=doc['binding'], attempt=doc['state']['attempts'],
                         subject_digest=contract.digest(subject))
         effect_id = contract.digest(identity)
-        deadline = min(self.request['expires_at'], doc['state']['started_at'] + self.request['budget']['max_seconds'])
-        if kind in ('coding', 'publication'):
-            deadline = min(deadline, doc['artifacts']['worker_plan']['deadline'])
+        deadline = self._deadline(doc)
         envelope = dict(identity=identity, effect_id=effect_id, checkpoint=ack, deadline=deadline,
                         budget=self.request['budget'], usage={k: doc['state'][k] for k in
                         ('attempts', 'seconds', 'cost_microusd')}, disclosure=disclosure)
@@ -230,7 +234,7 @@ class Runtime:
         context, destination = self.observer.context(request, copy.deepcopy(binding))
         return self.controller.route(self.policy_loader(), context, self.execution, destination,
             expected_digest=expected_digest, now=self._active(record), provider=self._decision,
-            clock=self.clock, actions_port=self.actions, policy_loader=self._live_policy)
+            clock=self.clock, actions_port=self.actions, policy_loader=self._policy_for(record))
 
     def work(self, *, expected_digest):
         record = self._record('worker_ready', expected_digest)
@@ -276,6 +280,8 @@ class Runtime:
         intent = record['document']['artifacts']['action_intent']
         _, _, claim = self._claim(record, intent['action'], intent)
 
+        reload_policy = self._policy_for(record)
+
         def dispatch_policy():
             current = self._record()
             if current['document']['phase'] == 'action_pending':
@@ -288,24 +294,34 @@ class Runtime:
                         'started_action_drift')
             self._qualified(current)
             require(self.reservations.active(copy.deepcopy(claim)) is True, 'reservation_inactive')
-            return self._live_policy()
+            return reload_policy()
 
         return self.controller.dispatch_action(self.policy_loader(), self.actions, expected_digest=expected_digest,
             now=self._active(record), clock=self.clock, policy_loader=dispatch_policy)
 
-    def _live_policy(self):
-        require(not self.cancel.is_set(), 'request_cancelled')
-        return self.policy_loader()
+    def _policy_for(self, record):
+        # Keep the original absolute limit even if the wall clock jumps forward
+        # while the monotonic clock is paused. EffectGuard also checks elapsed time.
+        deadline = self._deadline(record['document'])
+
+        def load():
+            require(not self.cancel.is_set(), 'request_cancelled')
+            policy = self.policy_loader()
+            require(not self.cancel.is_set(), 'request_cancelled')
+            require(self._time() < deadline, 'effect_deadline_exhausted')
+            return policy
+        return load
 
     def read_action(self, *, expected_digest):
-        self._record('action_started', expected_digest)
+        record = self._record('action_started', expected_digest)
         return self.controller.reconcile_action(self.actions, expected_digest=expected_digest,
-            now=self._time(), policy_loader=self._live_policy, clock=self.clock)
+            now=self._time(), policy_loader=self._policy_for(record), clock=self.clock)
 
     def complete_ci(self, *, expected_digest):
-        self._record('waiting_dependency', expected_digest)
-        return self.controller.complete_ci(self._live_policy(), self.actions,
-            expected_digest=expected_digest, now=self._time(), clock=self.clock, policy_loader=self._live_policy)
+        record = self._record('waiting_dependency', expected_digest)
+        load = self._policy_for(record)
+        return self.controller.complete_ci(load(), self.actions,
+            expected_digest=expected_digest, now=self._time(), clock=self.clock, policy_loader=load)
 
     def complete_review(self, *, expected_digest):
         """A wakeup carries no verdict. All evidence comes from trusted readers."""
@@ -325,10 +341,18 @@ class Runtime:
         require(contract.digest(checks['binding']) == contract.digest(binding), 'check_binding_mismatch')
         bounded.current(copy.deepcopy(self.request), head)
         guard.check()
+        # The same clean review may arrive before its required checks finish.
+        # Only a change to those checks can make that review newly actionable.
+        require(type(checks.get('results')) is dict, 'invalid_check_results')
+        results = {}
+        if evidence['status'] == 'clean':
+            results = {name: checks['results'].get(name)
+                       for name in admission.required_checks(self.request)}
+        snapshot = dict(binding=binding, review=evidence['evidence_digest'], checks=results)
         event = dict(kind='pullfrog_review_completed', head_sha=head,
-                     delivery_id='review:' + evidence['evidence_digest'],
-                     observation=evidence, checks=checks['results'])
-        policy = self._live_policy()
+                     delivery_id='review:' + contract.digest(snapshot),
+                     observation=evidence, checks=results)
+        policy = self._policy_for(record)()
         require(admission._authorized(self.request['initiator'], policy, self.request), 'authority_revoked')
         return self.controller.advance(self.request, event, policy,
                                        expected_digest=expected_digest, now=self._time())

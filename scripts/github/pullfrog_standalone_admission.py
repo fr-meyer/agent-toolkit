@@ -17,6 +17,9 @@ def _authorized(actor, policy, request):
             and request['repository_slug'] in policy.get('repositories', [])
             and request['policy_mode'] in policy.get('policy_modes', []))
 
+def required_checks(request):
+    return ('ci', 'destination-guard') + (('speculoos',) if request['policy_mode'] == 'speculoos' else ())
+
 def evaluate(request, event, policy, state=None, *, now):
     r = validate_request(request)
     _require(_int(now, 0), 'invalid_now')
@@ -159,8 +162,7 @@ def evaluate(request, event, policy, state=None, *, now):
             return result('blocked', 'none', 'invalid_clean_evidence')
         if not findings:
             checks = event.get('checks', {})
-            required = ['ci', 'destination-guard'] + (['speculoos'] if r['policy_mode'] == 'speculoos' else [])
-            if any(checks.get(k) != 'success' for k in required):
+            if any(checks.get(k) != 'success' for k in required_checks(r)):
                 return result('blocked', 'none', 'required_evidence_missing')
             s.update(terminal=True, reason='ready_for_human')
             return result('terminal', 'none', s['reason'])

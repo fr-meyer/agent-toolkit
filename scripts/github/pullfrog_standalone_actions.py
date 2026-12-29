@@ -63,8 +63,26 @@ def validate_review_receipt(intent, receipt):
             'review_dispatch_unverified')
 
 
+def validate_retry_receipt(intent, receipt):
+    """Check the independent host's attribution against the original observation."""
+    actor = intent.get('retry_actor_id')
+    proof = receipt.get('retry_attestation')
+    observed = {key: value for key, value in receipt.items() if key not in ('digest', 'retry_attestation')}
+    require(intent.get('action') == 'retry_ci' and k._int(actor, 1)
+            and intent.get('effect_id') == k.digest({key: v for key, v in intent.items() if key != 'effect_id'})
+            and k._int(observed.get('triggering_actor_id'), 1) and observed['triggering_actor_id'] == actor
+            and type(proof) is dict and set(proof) == {'schema', 'effect_id', 'actor_id', 'observation_digest',
+                'causality', 'digest'}
+            and proof['schema'] == 'pullfrog-ci-retry-attestation.v1' and proof['causality'] == 'verified'
+            and proof['effect_id'] == intent['effect_id'] and k._int(proof['actor_id'], 1) and proof['actor_id'] == actor
+            and proof['observation_digest'] == k.digest(observed)
+            and proof['digest'] == k.digest({key: v for key, v in proof.items() if key != 'digest'}),
+            'retry_causality_unverified')
+
+
 class Actions:
-    def __init__(self, client, policy, *, review_runner=None, review_host=None):
+    def __init__(self, client, policy, *, review_runner=None, review_host=None, retry_host=None):
+        self.retry_host = retry_host
         self.client, self.policy, self.review_runner = client, copy.deepcopy(policy), review_runner
         if review_runner is None and self.policy.get('review_workflow_id') and review_host is not None:
             self.review_runner = PullfrogWorkflowRunner(client, trusted_ref=self.policy['review_trusted_ref'], trusted_sha=self.policy['review_trusted_sha'],
@@ -130,6 +148,9 @@ class Actions:
                      run_id=run_id, workflow_id=workflow, run_attempt=run['run_attempt'], event=run['event'],
                      status=run.get('status'), conclusion=run.get('conclusion'), transient=transient,
                      jobs=support, classification='github-startup-failure-before-steps.v1' if transient else 'unclassified')
+        actor = run.get('triggering_actor')
+        if type(actor) is dict and k._int(actor.get('id'), 1):
+            value['triggering_actor_id'] = actor['id']
         require(len(json.dumps(value).encode()) <= 60000, 'ci_evidence_overflow')
         value['digest'] = k.digest(value)
         return value
@@ -138,11 +159,22 @@ class Actions:
         return collector.collect(request, self.client, current_head_sha=head,
                                  trusted_pullfrog_identity=self.policy['pullfrog_identity'])
 
+    def _retry_available(self):
+        return (k._int(self.policy.get('ci_retry_actor_id'), 1)
+                and callable(getattr(self.retry_host, 'verified_retry', None)))
+
+    def _retry_intent(self, request, intent):
+        k.validate_binding(intent['binding'], request, head_sha=intent['binding']['head_sha'])
+        require(self._retry_available(), 'retry_causality_unavailable')
+        require(k._int(intent.get('retry_actor_id'), 1) and intent['retry_actor_id'] == self.policy['ci_retry_actor_id']
+                and intent.get('effect_id') == k.digest({key: v for key, v in intent.items() if key != 'effect_id'}),
+                'retry_intent_drift')
+
     def eligible(self, request, head, ci, published):
         actions = ['no_action', 'ask_human']
         if ci and ci['status'] != 'completed':
             return ['wait']
-        if ci and ci['transient'] and ci['run_attempt'] <= self.policy.get('max_ci_retries', 0):
+        if ci and ci['transient'] and self._retry_available() and ci['run_attempt'] <= self.policy.get('max_ci_retries', 0):
             actions.append('retry_ci')
         if ci and ci['conclusion'] == 'success' and published and isinstance(self.review_runner, PullfrogWorkflowRunner):
             actions.append('request_review')
@@ -168,6 +200,7 @@ class Actions:
         require(isinstance(self.client, BoundedClient), "bounded_effect_guard_required")
         self.current(request, intent['binding']['head_sha'])
         if intent['action'] == 'retry_ci':
+            self._retry_intent(request, intent)
             ci = self.ci(request, intent['binding']['head_sha'], intent['ci']['run_id'])
             require(ci == intent['ci'] and ci['transient']
                     and ci['run_attempt'] <= self.policy.get('max_ci_retries', 0), 'retry_not_eligible')
@@ -199,9 +232,26 @@ class Actions:
         head = intent['binding']['head_sha']
         if intent['action'] == 'retry_ci':
             observed = self.ci(request, head, intent['ci']['run_id'])
-            return observed if (observed['run_attempt'] == intent['ci']['run_attempt'] + 1
-                and observed['workflow_id'] == intent['ci']['workflow_id']
-                and observed['event'] == intent['ci'].get('event')) else None
+            if not (observed['run_attempt'] == intent['ci']['run_attempt'] + 1
+                    and observed['workflow_id'] == intent['ci']['workflow_id']
+                    and observed['event'] == intent['ci'].get('event')):
+                return None
+            from pullfrog_standalone_effect_guard import BoundedClient
+            require(isinstance(self.client, BoundedClient), 'bounded_effect_guard_required')
+            self._retry_intent(request, intent)
+            require(observed.get('triggering_actor_id') == intent['retry_actor_id'], 'retry_actor_mismatch')
+            # A matching rerun, even by the same actor, cannot establish a send.
+            # The independent host must correlate the effect with its own audit.
+            guard = self.client.guard
+            proof = copy.deepcopy(self.retry_host.verified_retry(intent['effect_id'], copy.deepcopy(observed),
+                                                                 timeout=guard.check()))
+            guard.check()
+            require(proof is not None, 'retry_causality_unavailable')
+            receipt = dict(observed, retry_attestation=proof)
+            validate_retry_receipt(intent, receipt)
+            receipt.pop('digest')
+            receipt['digest'] = k.digest(receipt)
+            return receipt
         self._review_intent(request, intent)
         observed = self.review(request, head)
         review_id = observed.get('review_identity', {}).get('review_id')

@@ -18,6 +18,7 @@
 - Add a single-use direct Decision client, an included-only worker interface and a host runtime with separate publication and observation.
 - Bind reviews to a verified workflow revision and independent dispatch evidence. Keep late observation read-only.
 - Run Linux Node relay tests with the isolated SDK alongside the existing Python CI checks.
+- Re-evaluate a clean review when required checks finish, recheck wall-clock deadlines during reads, and require an independent link between each retry and the observed CI attempt.
 
 ## Scope and limitations
 

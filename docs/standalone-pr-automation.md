@@ -50,6 +50,11 @@ The diagnostic CLI remains separate and disabled.
 | Dispatch and observe | Fixed CI or review actions require a persisted intent. Reconciliation reads fresh evidence. A review alone cannot establish dispatch causality. |
 | Complete CI or review | Trusted collection supplies the verdict. The host rechecks authority, time and the exact head. A clean result can reach human readiness only. |
 
+A clean review can precede completion of the required checks. The runtime
+reconsiders the same review when CI, the destination guard or required
+Speculoos results change. Duplicate snapshots and unrelated checks do not
+consume another event.
+
 The checkpoint reader and controller must share a single fenced history.
 The reader must authenticate the latest acknowledgement for the slot.
 Local SQLite and memory stores explicitly refuse hosted effects. A hosted
@@ -208,11 +213,20 @@ controls. No tag is created by source implementation.
 
 CI GETs /actions/runs/{id}, exact attempt /jobs pages and PR identity before and
 after collection. Repository/head/workflow/event/attempt identities must agree.
-Only timed_out/startup_failure jobs with no code-failure jobs qualify transient
-retry, and max_ci_retries bounds run_attempt. The sole retry POST is the existing
-/actions/runs/{id}/rerun-failed-jobs with empty body. No workflow name or command
-is model-supplied. A higher independently fetched run_attempt proves effect;
-unchanged/unknown observation retains the hold and does not authorize retry.
+A retry requires a completed startup failure with no executed steps. A timeout
+alone cannot establish an infrastructure failure. The host limits attempts with
+`max_ci_retries` and pins `ci_retry_actor_id`. The only permitted retry request
+is a POST to `/actions/runs/{id}/rerun-failed-jobs` with an empty body.
+
+The host must supply an independent, read-only `retry_host` to offer a retry.
+Its `verified_retry(effect_id, observation, timeout=...)` method must use
+independent audit evidence to link the exact send to the next attempt and
+the pinned actor. It returns a `pullfrog-ci-retry-attestation.v1` record with
+the effect ID, actor ID, observation digest, verified causality and a digest
+of those fields including the schema. If attribution is unavailable, return
+`None`. Another actor can rerun the same workflow, so an attempt increment
+alone cannot release a held action. Missing or ambiguous proof keeps the
+action on hold across restarts and prohibits another POST.
 
 The concrete PullfrogWorkflowRunner dispatches only the existing pullfrog.yml
 interface, with inputs prompt/name, via the verified workflow ID. Fixed prompt
@@ -242,9 +256,11 @@ provider billing, live dispatch, protected-tag policy or hosted durability proof
 
 Action dispatch now constructs a trusted EffectGuard before reservation, preserving
 one monotonic origin and original absolute request/aggregate deadline. Every
-bounded read rechecks host-owned live policy, binding and budget; the production
-GitHubClient invokes the guard again immediately before urlopen/POST, after
-request construction. dispatch_action accepts optional policy_loader (a trusted
+bounded read rechecks host-owned live policy, binding and budget. The runtime
+also checks the current wall time against the original deadline on every
+policy reload, including after a host suspension. The production GitHubClient
+invokes the guard again immediately before urlopen/POST, after request
+construction. dispatch_action accepts optional policy_loader (a trusted
 host policy reload function, never an event Boolean) and clock. Reconciliation
 requires policy or policy_loader too. Blocking read, POST and readback elapsed
 seconds are persisted even when an unknown effect remains action_started.

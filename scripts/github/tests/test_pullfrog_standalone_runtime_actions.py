@@ -77,6 +77,30 @@ class RuntimeActionTests(unittest.TestCase):
         with self.assertRaises(contract.ContractError):
             service.dispatch(expected_digest=held['journal_digest'])
 
+    def test_unrelated_rerun_after_presend_revocation_cannot_release_claim(self):
+        port, digest = self.t.retry()
+        service = self.create_runtime(port)
+        self.after_job_listing(lambda: setattr(self, 'claim_active', False))
+        held = service.dispatch(expected_digest=digest)
+        self.assertEqual(held['output']['reason'], 'reservation_inactive')
+        self.assertEqual(self.t.client.posts, [])
+        self.t.client.attempt = 2
+        self.t.restart()
+        observed = self.create_runtime(port).read_action(expected_digest=held['journal_digest'])
+        self.assertEqual(observed['output']['status'], 'reconcile_required')
+        self.assertTrue(self.read()['document']['state']['in_flight'])
+        self.assertEqual(self.read()['document']['phase'], 'action_started')
+        self.assertEqual(self.t.client.posts, [])
+
+    def test_wall_time_exhaustion_during_dispatch_never_posts(self):
+        port, digest = self.t.retry()
+        service = self.create_runtime(port)
+        self.after_job_listing(lambda: setattr(self, 'now', 210))
+        held = service.dispatch(expected_digest=digest)
+        self.assertEqual(held['output']['reason'], 'effect_deadline_exhausted')
+        self.assertEqual(self.t.client.posts, [])
+        self.assertTrue(self.read()['document']['state']['in_flight'])
+
     def test_post_requires_independent_qualification_of_new_started_ack(self):
         port, digest = self.t.retry()
         self.disqualify_started = True
@@ -128,6 +152,13 @@ class RuntimeActionTests(unittest.TestCase):
             service.complete_ci(expected_digest=digest)
         self.assertEqual(self.read()['digest'], digest)
 
+    def test_ci_completion_rechecks_wall_deadline_after_read(self):
+        service, digest = self.waiting_ci()
+        self.after_job_listing(lambda: setattr(self, 'now', 210))
+        with self.assertRaisesRegex(contract.ContractError, 'deadline'):
+            service.complete_ci(expected_digest=digest)
+        self.assertEqual(self.read()['digest'], digest)
+
     def published(self):
         self.t.contract = contract
         intent, observation = self.t.publish_attempt(self.t.admit(), '2'*40, '3'*40, 111, v2=True)
@@ -167,6 +198,22 @@ class RuntimeActionTests(unittest.TestCase):
         self.assertFalse(result['hosted_effect_allowed'])
         self.assertIsNone(self.claim)
         self.assertEqual(service.actions.client.posts, [])
+
+    def test_clean_review_waits_for_checks_and_reconsiders_new_results(self):
+        service, digest = self.published()
+        results = {'ci': 'in_progress', 'destination-guard': 'success'}
+        self.checks = lambda binding: dict(binding=binding, results=dict(results))
+        blocked = service.complete_review(expected_digest=digest)
+        self.assertEqual(blocked['output']['reason'], 'required_evidence_missing')
+        results['unrelated'] = 'success'
+        duplicate = service.complete_review(expected_digest=blocked['journal_digest'])
+        self.assertEqual(duplicate['output']['reason'], 'duplicate_event')
+        results['ci'] = 'success'
+        done = service.complete_review(expected_digest=duplicate['journal_digest'])
+        self.assertEqual(done['output']['reason'], 'ready_for_human')
+        self.assertEqual(self.read()['document']['phase'], 'terminal')
+        self.assertEqual(service.actions.client.posts, [])
+        self.assertIsNone(self.claim)
 
     def test_review_dispatch_requires_attribution_before_completion(self):
         admitted = self.t.successor(v2=True)

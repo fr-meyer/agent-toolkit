@@ -12,7 +12,10 @@ import pullfrog_standalone_decision as decision
 
 
 class Client:
-    def __init__(self, request):
+    def __init__(self, request, read_intent=None):
+        self.read_intent = read_intent
+        self.sent_effect = None
+        self.triggering_actor_id = 88
         self.r = request
         self.attempt = 1
         self.status = 'in_progress'
@@ -31,7 +34,7 @@ class Client:
                         base=dict(sha=self.r['base_sha'], ref=self.r['base_ref'], repo={'full_name':self.r['repository_slug']}))
         return dict(id=7, workflow_id=8, head_sha=self.head, repository={'full_name':self.r['repository_slug']},
                     head_repository={'full_name':self.r['repository_slug']}, event='pull_request',
-                    run_attempt=self.attempt, status=self.status, conclusion=self.conclusion)
+                    triggering_actor={'id': self.triggering_actor_id}, run_attempt=self.attempt, status=self.status, conclusion=self.conclusion)
     def graphql(self, query, variables, **bounds):
         raise AssertionError('unused GraphQL')
     def paginated(self, path):
@@ -40,8 +43,17 @@ class Client:
         if bounds.get("before_send"):
             bounds["before_send"]()
         self.posts.append((path,payload)); self.attempt += 1; self.status='in_progress'
+        if self.read_intent:
+            self.sent_effect = (self.read_intent()['effect_id'], self.attempt)
         if self.lost:
             raise TimeoutError()
+
+    def verified_retry(self, effect_id, observation, *, timeout):
+        if self.sent_effect != (effect_id, observation['run_attempt']) or timeout <= 0:
+            return None
+        proof = dict(schema='pullfrog-ci-retry-attestation.v1', causality='verified',
+                     actor_id=88, effect_id=effect_id, observation_digest=observation['digest'])
+        return dict(proof, digest=k.digest(proof))
 
 
 class ReviewClient(Client):
@@ -129,8 +141,9 @@ class ActionTests(unittest.TestCase):
     load = fixtures.ControllerTests.load
     admit = fixtures.ControllerTests.admit
     def port(self):
-        self.client = Client(self.request)
-        return actions.Actions(self.client, dict(ci_run_id=7, ci_workflow_id=8, max_ci_retries=1))
+        self.client = Client(self.request, lambda: self.load()['artifacts']['action_intent'])
+        return actions.Actions(self.client, dict(ci_run_id=7, ci_workflow_id=8, max_ci_retries=1,
+            ci_retry_actor_id=88), retry_host=self.client)
     def route(self, digest, port, action=None):
         def provider(p):
             value={key:copy.deepcopy(p[key]) for key in ('binding','evidence_digest','rubric_version')}
@@ -163,6 +176,56 @@ class ActionTests(unittest.TestCase):
         self.assertEqual(observed['output']['status'],'observed')
         self.assertEqual(len(self.client.posts),1)
         self.assertTrue(self.client.posts[0][0].endswith('/actions/runs/7/rerun-failed-jobs'))
+    def test_retry_requires_host_and_pinned_actor_before_sending(self):
+        port, routed = self.retry_intent()
+        intent = self.load()['artifacts']['action_intent']
+        self.assertEqual(intent['retry_actor_id'], 88)
+        for actor, host in ((True, self.client), (None, self.client), (88, None)):
+            with self.subTest(actor=actor, host=host):
+                port.policy['ci_retry_actor_id'], port.retry_host = actor, host
+                self.assertNotIn('retry_ci', port.eligible(self.request, self.client.head, intent['ci'], False))
+        port.policy['ci_retry_actor_id'], port.retry_host = 89, self.client
+        held = ctl.dispatch_action(self.journal, self.policy, port, expected_digest=routed['journal_digest'], now=112)
+        self.assertEqual(held['output']['reason'], 'retry_intent_drift')
+        self.assertEqual(self.client.posts, [])
+
+    def test_retry_attestation_requires_exact_effect_observation_and_actor(self):
+        port, routed = self.retry_intent()
+        original = self.client.verified_retry
+        self.client.verified_retry = lambda *a, **kw: None
+        held = ctl.dispatch_action(self.journal, self.policy, port, expected_digest=routed['journal_digest'], now=112)
+        self.assertEqual(held['output']['reason'], 'retry_causality_unavailable')
+        for field, replacement in (('effect_id', 'f'*64), ('observation_digest', 'a'*64), ('actor_id', 89),
+                                   ('causality', 'unknown'), ('extra', True)):
+            with self.subTest(field=field):
+                def mismatch(*args, **kwargs):
+                    proof = original(*args, **kwargs)
+                    proof[field] = replacement
+                    proof.pop('digest')
+                    return dict(proof, digest=k.digest(proof))
+                self.client.verified_retry = mismatch
+                held = ctl.reconcile_action(self.journal, port, expected_digest=held['journal_digest'],
+                                            now=113, policy=self.policy)
+                self.assertEqual(held['output']['reason'], 'retry_causality_unverified')
+                self.assertTrue(self.load()['state']['in_flight'])
+        self.client.verified_retry = original
+        for actor in (89, True, None):
+            self.client.triggering_actor_id = actor
+            held = ctl.reconcile_action(self.journal, port, expected_digest=held['journal_digest'],
+                                        now=114, policy=self.policy)
+            self.assertEqual(held['output']['reason'], 'retry_actor_mismatch')
+        self.client.triggering_actor_id = 88
+        observed = ctl.reconcile_action(self.journal, port, expected_digest=held['journal_digest'],
+                                        now=115, policy=self.policy)
+        self.assertEqual(observed['output']['status'], 'observed')
+        self.assertEqual(len(self.client.posts), 1)
+        intent = self.load()['artifacts']['action_intent']
+        receipt = observed['output']['receipt']
+        for key in ('retry_attestation', 'jobs'):
+            changed = {name: value for name, value in receipt.items() if name not in (key, 'digest')}
+            with self.assertRaisesRegex(k.ContractError, 'retry_causality_unverified'):
+                ctl.validate_action_receipt(intent, dict(changed, digest=k.digest(changed)))
+
     def test_stale_and_revoked_dispatch_no_write(self):
         port=self.port(); self.client.status='completed'; self.client.conclusion='startup_failure'
         first=self.admit(); routed=self.route(first['journal_digest'],port,'retry_ci')

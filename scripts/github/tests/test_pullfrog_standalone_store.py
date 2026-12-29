@@ -446,7 +446,7 @@ class ControllerAdapterTests(unittest.TestCase):
     def actions(self, retry=False):
         from test_pullfrog_standalone_actions import Client
         from pullfrog_standalone_actions import Actions
-        self.client = Client(self.f.request)
+        self.client = Client(self.f.request, lambda: self.backend.read()['document']['artifacts']['action_intent'])
         if retry:
             self.client.status, self.client.conclusion = 'completed', 'startup_failure'
         original_get, original_post = self.client.get, self.client.post
@@ -460,7 +460,8 @@ class ControllerAdapterTests(unittest.TestCase):
             self.assertEqual(self.backend.read()['document']['phase'], 'action_started')
             return original_post(path, payload, **kwargs)
         self.client.get, self.client.post = get, post
-        return Actions(self.client, dict(ci_run_id=7, ci_workflow_id=8, max_ci_retries=1))
+        return Actions(self.client, dict(ci_run_id=7, ci_workflow_id=8, max_ci_retries=1,
+            ci_retry_actor_id=88), retry_host=self.client)
 
     def route(self, admitted, choice, port=None, now=111):
         return self.adapter.route(self.f.policy, self.f.context, self.f.execution, self.f.destination,
@@ -611,9 +612,12 @@ class ControllerAdapterTests(unittest.TestCase):
         self.assertEqual(started['document']['phase'], 'action_started')
         with self.assertRaisesRegex(ValueError, 'action_requires_reconciliation'):
             self.adapter.dispatch_action(self.f.policy, port, expected_digest=started['digest'], now=113)
+        # An unrelated rerun by the same actor cannot verify a withheld POST.
+        self.client.attempt = 2
         unknown = self.adapter.reconcile_action(port, policy=self.f.policy,
             expected_digest=started['digest'], now=113, clock=lambda: 0)
         self.assertEqual(unknown['status'], 'reconcile_required')
+        self.assertEqual(unknown['output']['reason'], 'retry_causality_unavailable')
         self.assertTrue(self.backend.read()['document']['state']['in_flight'])
         self.assertEqual(self.client.posts, [])
 

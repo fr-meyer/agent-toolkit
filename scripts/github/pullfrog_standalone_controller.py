@@ -302,7 +302,9 @@ def validate_action_receipt(intent, receipt):
         from pullfrog_standalone_actions import validate_review_receipt
         validate_review_receipt(intent, receipt)
         return
+    from pullfrog_standalone_actions import validate_retry_receipt
     _validate_ci(receipt, intent['binding'])
+    validate_retry_receipt(intent, receipt)
     ci = intent['ci']
     require(intent['action'] == 'retry_ci' and ci['transient'] is True
             and receipt['event'] == ci['event'] and receipt['workflow_id'] == ci['workflow_id'] and receipt['run_id'] == ci['run_id']
@@ -323,7 +325,7 @@ def route(journal, policy, context, execution, destination, *, expected_digest, 
             and not (0 < request['budget']['max_cost_microusd'] == state['cost_microusd']), 'cost_exhausted')
     evidence = prepare_evidence(request, state, context, execution, destination, now=now)
     artifacts = {}
-    review_source = None
+    review_source = retry_actor_id = None
     if actions_port is not None:
         guard = EffectGuard(request, state, snapshot['binding'], policy_loader=loader, now=now, clock=clock)
         guard.start = start
@@ -333,6 +335,8 @@ def route(journal, policy, context, execution, destination, *, expected_digest, 
         ci = actions_port.ci(request, state['current_head'], run_id) if run_id else None
         published = snapshot['artifacts'].get('publication_receipt', {}).get('result_head_sha') == state['current_head']
         actions = actions_port.eligible(request, state['current_head'], ci, published)
+        if 'retry_ci' in actions:
+            retry_actor_id = actions_port.policy['ci_retry_actor_id']
         if 'request_review' in actions:
             prior_review = actions_port.review(request, state['current_head'])
             artifacts['review_digest'] = prior_review.get('evidence_digest')
@@ -392,6 +396,8 @@ def route(journal, policy, context, execution, destination, *, expected_digest, 
                           decision_digest=contract.digest(result))
             if action == 'request_review':
                 intent['review_source'] = review_source
+            else:
+                intent['retry_actor_id'] = retry_actor_id
             intent['effect_id'] = contract.digest(intent)
             prior['artifacts']['action_intent'] = intent
             prior['phase'] = 'action_pending'
@@ -505,6 +511,8 @@ def complete_ci(journal, policy, port, *, expected_digest, now, clock=None, poli
     require(artifacts['decision_v2'].get('next_action') in ('wait', 'retry_ci'), 'ci_completion_required')
     dependency = artifacts['ci_dependency']
     _validate_ci(dependency, snapshot['binding'])
+    if artifacts['decision_v2']['next_action'] == 'retry_ci':
+        validate_action_receipt(artifacts['action_intent'], dependency)
     loader = policy_loader or (lambda: policy)
     guard = EffectGuard(r, s, snapshot['binding'], policy_loader=loader, now=now, clock=clock)
     guard.start = start
@@ -514,6 +522,8 @@ def complete_ci(journal, policy, port, *, expected_digest, now, clock=None, poli
     _validate_ci(observed, snapshot['binding'])
     require(all(observed[key] == dependency[key] for key in ('run_id', 'workflow_id', 'run_attempt', 'event')),
             'ci_attempt_drift')
+    if artifacts['decision_v2']['next_action'] == 'retry_ci':
+        require(observed.get('triggering_actor_id') == dependency['triggering_actor_id'], 'retry_actor_mismatch')
     completion_policy = loader()
     completed = now + math.ceil(guard.elapsed())
 
